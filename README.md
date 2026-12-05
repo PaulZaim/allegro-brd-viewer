@@ -25,7 +25,7 @@ The bottom side is shown mirrored, as if you had flipped the board over.
 **Schematic.** Open the board's schematic PDF too: pick both files at once, drop them together, or add the PDF later. A **Board / Split / Schematic** switch appears; `S` cycles through them.
 - Selecting a part or net on the board jumps the schematic to the sheet where it appears and highlights it (pink for parts, cyan for nets). The right panel lists every page it is on; click a page chip to go there. Multi-section symbols such as `UH2A`, `UH2B` count as `UH2`.
 - In the schematic, part and net names that exist on the board are clickable: hovering shows what it is, clicking selects it on the board and jumps there.
-- Find in schematic searches all text (Enter / Shift+Enter for next / previous). `PgUp`/`PgDn` change page. In dark mode the schematic is shown inverted.
+- Scroll the schematic like a document (mouse wheel or two fingers; Shift+wheel scrolls sideways); keep scrolling past the end of a page to turn to the next one. Ctrl/Cmd + wheel, pinch or the +/− buttons zoom. Find in schematic searches all text (Enter / Shift+Enter for next / previous). `PgUp`/`PgDn` change page. The schematic always stays black-on-white, also in dark mode.
 - The board summary says how many of the board's parts were found in the schematic, so a mismatched PDF is easy to spot.
 
 This needs a schematic with real text (most vendor PDFs); a scanned image has nothing to link.

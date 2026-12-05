@@ -308,14 +308,61 @@ export function createSchematic(root, hooks) {
     vs.x = sx - (sx - vs.x) * (s1 / vs.s); vs.y = sy - (sy - vs.y) * (s1 / vs.s); vs.s = s1;
     scheduleRender();
   };
+  // Wheel / two-finger scroll moves through the page like a document;
+  // scrolling past the top or bottom edge turns to the previous / next page.
+  // Ctrl/Cmd + wheel and trackpad pinch (which arrives as ctrl+wheel) zoom.
+  const MARGIN = 16, TURN = 140;
+  let over = 0, overTimer = 0, turning = false;
   view.addEventListener('wheel', (e) => {
     if (!doc) return;
     e.preventDefault();
-    let dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? H : 1);
-    dy = Math.max(-300, Math.min(300, dy));
-    const r = view.getBoundingClientRect();
-    zoomAt(Math.exp(-dy * WHEEL_ZOOM), e.clientX - r.left, e.clientY - r.top);
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? H : 1;
+    let dx = e.deltaX * unit, dy = e.deltaY * unit;
+    if (e.ctrlKey || e.metaKey) {
+      const r = view.getBoundingClientRect();
+      // Mouse notches are ~100 px; pinch gestures send small deltas.
+      const k = Math.abs(dy) >= 50 ? Math.exp(-Math.max(-300, Math.min(300, dy)) * WHEEL_ZOOM) : Math.exp(-dy * 0.012);
+      zoomAt(k, e.clientX - r.left, e.clientY - r.top);
+      return;
+    }
+    if (e.shiftKey && !dx) { dx = dy; dy = 0; }
+    scrollBy(dx, dy);
   }, { passive: false });
+
+  function scrollBy(dx, dy) {
+    const P = pages[cur]; if (!P || !P.w || turning) return;
+    const pw = P.w * vs.s, ph = P.h * vs.s;
+    // Horizontal: centred if the page fits, otherwise keep its edges reachable.
+    if (pw <= W) vs.x = (W - pw) / 2;
+    else vs.x = Math.min(MARGIN, Math.max(W - pw - MARGIN, vs.x - dx));
+    // Vertical: same, plus page turns on continued scrolling past an edge.
+    const top = ph <= H ? (H - ph) / 2 : MARGIN, bottom = ph <= H ? (H - ph) / 2 : H - ph - MARGIN;
+    let y = vs.y - dy;
+    clearTimeout(overTimer); overTimer = setTimeout(() => (over = 0), 250);
+    if (y > top) {            // past the top
+      if (dy < 0) over = Math.min(0, over) + dy; y = top;
+      if (over <= -TURN && cur > 1) { over = 0; turnPage(-1); return; }
+    } else if (y < bottom) {  // past the bottom
+      if (dy > 0) over = Math.max(0, over) + dy; y = bottom;
+      if (over >= TURN && cur < doc.numPages) { over = 0; turnPage(1); return; }
+    } else over = 0;
+    vs.y = y;
+    scheduleRender();
+  }
+
+  // Next page starts at its top, previous page at its bottom (same zoom).
+  async function turnPage(dir) {
+    turning = true;
+    try {
+      await gotoPage(cur + dir);
+      const P = pages[cur], pw = P.w * vs.s, ph = P.h * vs.s;
+      if (pw <= W) vs.x = (W - pw) / 2;
+      vs.y = ph <= H ? (H - ph) / 2 : dir > 0 ? MARGIN : H - ph - MARGIN;
+      scheduleRender(0);
+    } finally {
+      setTimeout(() => (turning = false), 200);
+    }
+  }
 
   const pts = new Map(); let drag = null, moved = false;
   view.addEventListener('pointerdown', (e) => {
