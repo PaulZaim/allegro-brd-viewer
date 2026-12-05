@@ -1,0 +1,13 @@
+{
+  "board": "Dell XPS 13 9300, LA-H811P (Allegro 17.2)",
+  "detect": { "part": "JNGFF1" },
+  "stats": { "parts": 2563, "pins": 9262, "nets": 2274, "vias": 17452 },
+  "approx": { "trackSegments": [53600, 0.01] },
+  "layers": ["TOP", "GND1", "IN1", "GND2", "VCC", "IN2", "GND3", "IN3", "GND4", "BOTTOM"],
+  "pins": [
+    ["JNGFF1", "50", "PCH_PLTRST#_EC"],
+    ["UH8", "6", "SPI_0_CLK_ROM"],
+    ["UPD1", "9", "+VCC3V3_TBT_L_LDO"],
+    ["UC1", "CF1", "CPUPWRGD"]
+  ]
+}

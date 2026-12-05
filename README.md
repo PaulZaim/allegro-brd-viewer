@@ -1,0 +1,99 @@
+# brd-viewer
+
+A boardview for motherboard repair that opens **Cadence Allegro `.brd` files directly in your browser**. Pick or drop a file and it is parsed on your machine with WebAssembly. Then click a pin to light up its net, search parts and nets, flip to the bottom side, measure distances, and keep diode-mode notes per net.
+
+**Your board files never leave your computer.** There is no server and no upload, and the page loads nothing from other sites: no CDNs, fonts or analytics. A Content-Security-Policy enforces this, so the page cannot send data to any other host. After the first visit the app also works offline.
+
+The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to WebAssembly.
+
+## Using it
+
+1. Open the site (for example `https://<you>.github.io/brd-viewer/`).
+2. Click **Open .brd** or drop a file anywhere on the page. An 80 MB, 1.8 M-object board opens in about a second.
+3. Navigate:
+
+| | |
+|---|---|
+| Pan / zoom | drag · mouse wheel · pinch |
+| Select | click a pin, via or trace for its net (all layers); click a part body for its pin/net table |
+| Keys | `B` flip side · `F` fit · `/` search · `M` measure · `O` open · `Esc` clear |
+| Layers menu | pours, traces, vias, ghost of the other side, per copper layer |
+
+The bottom side is shown mirrored, as if you had flipped the board over.
+
+**Net notes.** Select a net and type a diode-mode reading, a voltage, or anything else. Notes are saved in this browser (localStorage) and keyed to the board's content, so a renamed copy of the file keeps its notes. **Export notes** and **Import notes** move them between machines as JSON.
+
+**Recent files** are off by default. Tick *Keep recent files on this device* to keep the last five boards in this browser's IndexedDB. Unticking it deletes them.
+
+### Supported files
+
+Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad's importer supports them. Development used an Allegro 17.2 board (Dell LA-H811P). Text boardview formats that also use `.brd` (Test-Link / BRDOUT) are detected and rejected with a clear message.
+
+## How it works
+
+```
+ File ──► worker.js ──► brdparse.wasm ─────────────────────► app.js (canvas)
+          (Web Worker)   KiCad Allegro parser + exporter      JSON + Int32Arrays,
+                         → JSON (parts, pins, nets, layers)   transferred, not copied
+                         → Int32Arrays (vias, traces, pours)
+```
+
+* `third_party/kicad/`: KiCad's binary Allegro parser, vendored unmodified (see below).
+* `shim/`: small stand-ins for the wxWidgets and KiCad headers the parser includes, so no wx library is needed, natively or in wasm. `wxString` is a `std::string`. `wxString::Format` is a variadic template that turns string arguments into `const char*` before calling `snprintf`. `wxLogTrace` and the `wxASSERT` family compile to nothing.
+* `src/brd_export.cpp`: walks the parsed database and extracts parts, values, pins with nets and pad shapes, part and board outlines, traces, vias and copper pours with their holes. Coordinates are 0.01 mil, Y up. Boards in other units are rescaled.
+* `src/wasm_api.cpp`: a plain C ABI (`brd_alloc`, `brd_run`, `brd_json`, `brd_buf_*`, `brd_free`), with progress reported once every 16k objects.
+* `web/`: the viewer (`index.html`, `app.js`), the worker, and a service worker that caches the app's own files for offline use. It never sees board data, because files are read from disk with no `fetch()`.
+
+Each file gets a fresh worker, which is terminated once the result arrives, so the parser's memory (about 360 MB of wasm heap for an 80 MB board) is released right away.
+
+## Building locally
+
+You need [emsdk](https://emscripten.org/docs/getting_started/downloads.html), Node.js 18+, Python 3 and make.
+
+```sh
+git clone https://github.com/emscripten-core/emsdk.git ~/emsdk
+~/emsdk/emsdk install 3.1.52 && ~/emsdk/emsdk activate 3.1.52
+source ~/emsdk/emsdk_env.sh
+
+make site        # build/web/brdparse.{mjs,wasm} and dist/
+make serve       # http://localhost:8000
+```
+
+Emscripten **3.1.52** is the tested version, and CI pins the same one. Other targets:
+
+```sh
+make native                          # build/native/brd2json, plain g++/clang, no wxWidgets
+./build/native/brd2json board.brd    # print stats; add meta.json to also write the JSON
+
+make test BRD=path/to/board.brd      # run the browser wasm build in Node and check it
+python3 test/e2e.py path/to/board.brd   # headless Chromium: open, search, offline reload, no outside requests
+```
+
+`make test` cross-checks the geometry buffers against the stats. It also applies any `test/expect-*.json` that matches the board, for example `expect-la-h811p.json`, which checks part, pin, net and via counts and four known pin-to-net pairs. The board itself is never in the repo, so CI only builds. Run the checks locally with your own file.
+
+## Deploying (GitHub Pages)
+
+`.github/workflows/pages.yml` installs emsdk, builds the native CLI as a compile check, builds the site, and deploys `dist/` to Pages on every push to `main`. Pull requests are built but not deployed. To enable it, go to *Settings → Pages → Build and deployment → Source* and choose **GitHub Actions**.
+
+The workflow also fails if any `.brd`, `board.json` or `fills.json` is tracked.
+
+## Never commit board data
+
+Boards are often vendor-confidential. `.gitignore` excludes `*.brd` (any case), `board.json`, `fills.json` and exported notes. Keep your boards outside the repo, or rely on these ignores, and check `git status` before committing.
+
+## KiCad sources
+
+KiCad's Allegro parser is **vendored** in `third_party/kicad/`. The files are unmodified, KiCad's copyright headers are kept, and the commit is pinned in [`third_party/kicad/UPSTREAM.md`](third_party/kicad/UPSTREAM.md). Why vendor rather than fetch in CI:
+
+* **Reproducible builds.** The importer is under active development upstream, and files are still being split and moved, so a CI build against KiCad master could break on any given day.
+* **License.** The GPL sources that make up the wasm binary sit next to the site code, with their headers.
+
+To update: `scripts/update-kicad.sh <commit-or-branch>`, then `make native && make test BRD=...`. If upstream starts using more of wx or KiCad core, the shims in `shim/` may need a few more members.
+
+## License and credits
+
+**GPL-3.0-or-later** (see [`LICENSE`](LICENSE)). The parser is KiCad code, so the whole app, including the compiled `.wasm` served from Pages, is covered by the GPL.
+
+* Allegro `.brd` parsing: **KiCad's Allegro importer** (`pcbnew/pcb_io/allegro`), Copyright Quilter and The KiCad Developers (see `third_party/kicad/AUTHORS.txt`), GPL-3.0-or-later.
+* IBM Plex Sans and IBM Plex Mono fonts: Copyright IBM Corp., SIL Open Font License 1.1 (`web/fonts/OFL.txt`), taken from the `@fontsource` packages.
+* Not affiliated with Cadence, KiCad or any board vendor. "Allegro" is a trademark of Cadence Design Systems.

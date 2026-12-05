@@ -1,0 +1,11 @@
+{
+  "name": "Boardview — local Allegro .brd viewer",
+  "short_name": "Boardview",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0e1210",
+  "theme_color": "#0e1210",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }],
+  "file_handlers": [{ "action": "./", "accept": { "application/octet-stream": [".brd"] } }]
+}

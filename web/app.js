@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Boardview UI. The board is parsed in a Web Worker (worker.js → wasm) and
+// arrives here as one JSON string plus Int32Array geometry buffers. Nothing
+// is sent anywhere; recent files and net notes are kept in this browser only
+// when the user asks for it.
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => n.toLocaleString('en-US');
+const cv = $('cv'), ctx = cv.getContext('2d'), stage = $('stage');
+const LCOL = ['#d9533f', '#3a8f5c', '#c78a2c', '#4a9a77', '#b14fc4', '#2f9fb8', '#5c9a3f', '#c76a8c', '#7c8f3a', '#3f72d9'];
+const lcol = (i) => LCOL[i % LCOL.length];
+const UNIT_MM = 0.000254;      // coordinates are 0.01 mil
+const GC = 4000;               // hit-test grid cell, 40 mil
+
+// Board state (reset on every open)
+let B = null, F = null, side = 0, sel = { net: 0, part: -1 }, view = { s: 1, cx: 0, cy: 0 }, DPR = 1, W = 0, H = 0;
+let show = { pours: true, tracks: true, vias: true, ghost: true, lay: new Set([0]) };
+let netPins = [], trkPath = [], pourPath = [], viaPath = null, partBox = [], grid = new Map(), netName = [];
+let netGeom = null;            // cached geometry of the selected net
+let boardId = '', boardTitle = '', notes = {};
+let measure = { on: false, a: null, b: null };
+let parseSecs = '';
+const homeHTML = $('info').innerHTML;   // empty inspector, restored on clear
+
+// ------------------------------------------------------------ opening files
+
+let worker = null;
+
+function setBusy(on, name) {
+  $('openView').hidden = on;
+  $('busyView').hidden = !on;
+  if (name) $('busyName').textContent = name;
+  $('drop').style.display = on || !B ? '' : 'none';
+}
+
+function setStatus(text, value) {
+  $('status').textContent = text;
+  const p = $('prog');
+  if (value == null) p.removeAttribute('value'); else p.value = value;
+}
+
+function openFile(file) {
+  if (!file) return;
+  if (worker) worker.terminate();
+  $('err').textContent = '';
+  setBusy(true, file.name);
+  setStatus(`Reading ${(file.size / 1048576).toFixed(1)} MB…`, null);
+  const t0 = performance.now();
+
+  worker = new Worker(new URL('worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === 'progress') {
+      if (m.phase === -1) setStatus(`Reading ${(file.size / 1048576).toFixed(1)} MB…`, null);
+      else if (m.phase === 0) setStatus(`Parsing objects ${fmt(m.done)} / ${fmt(m.max)}`, Math.min(90, 90 * m.done / Math.max(1, m.max)));
+      else setStatus('Extracting parts, nets and copper…', 90 + 8 * m.done / Math.max(1, m.max));
+    } else if (m.type === 'done') {
+      worker.terminate(); worker = null;
+      setStatus('Building view…', 99);
+      // Let the status paint before the (short) synchronous build.
+      setTimeout(() => {
+        try {
+          parseSecs = ((performance.now() - t0) / 1000).toFixed(1);
+          loadBoard(m.json, m.bufs, file.name);
+          if (remember()) saveRecent(file).catch(() => {});
+        } catch (err) {
+          fail(err.message || String(err));
+        }
+      }, 16);
+    } else if (m.type === 'error') {
+      worker.terminate(); worker = null;
+      fail(m.message);
+    }
+  };
+  worker.onerror = (e) => { worker && worker.terminate(); worker = null; fail(e.message || 'The parser failed to start.'); };
+  worker.postMessage({ file });
+}
+
+function fail(msg) {
+  setBusy(false);
+  $('drop').style.display = '';
+  $('err').textContent = `Could not open the file: ${msg}`;
+}
+
+$('file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+$('openBtn').addEventListener('click', () => $('file').click());
+
+// Drag and drop anywhere on the page.
+let dragDepth = 0;
+const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; document.body.classList.add('dragging'); });
+addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
+  const f = e.dataTransfer.files[0];
+  if (f) openFile(f);
+});
+
+// ------------------------------------------------------------ board model
+
+function hashString(str) {
+  // cyrb53: a stable id for the board content, used to key notes.
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+function loadBoard(json, bufs, fileName) {
+  const meta = JSON.parse(json);
+  B = meta;
+  B.vias = bufs[meta.bufs.vias];
+  B.tracks = meta.bufs.tracks.map((i) => bufs[i]);
+  F = meta.bufs.fills.map((i) => bufs[i]);
+
+  boardTitle = fileName.replace(/\.brd$/i, '');
+  boardId = hashString(json);
+  notes = loadNotes();
+
+  side = 0; sel = { net: 0, part: -1 }; netGeom = null; measure = { on: false, a: null, b: null };
+  show = { pours: true, tracks: true, vias: true, ghost: true, lay: new Set([0]) };
+  syncMeasureBtn();
+  build();
+  buildPours();
+  layerUI();
+  $('title').innerHTML = `${esc(boardTitle)} <span>Allegro ${esc(B.allegro || '?')}</span>`;
+  document.title = `${boardTitle} · Boardview`;
+  $('sTop').setAttribute('aria-pressed', 'true'); $('sBot').setAttribute('aria-pressed', 'false');
+  document.body.classList.add('loaded');
+  setBusy(false);
+  $('drop').style.display = 'none';
+  resize();
+  fit();
+  showHome();
+}
+
+function showHome() {
+  $('info').innerHTML = homeHTML;
+  if (B) $('boardInfo').innerHTML = boardSummary();
+}
+
+function boardSummary() {
+  const s = B.stats;
+  return `<p><b>${esc(boardTitle)}</b><br>Allegro ${esc(B.allegro || '?')} · ${fmt(s.parts)} parts · ${fmt(s.pins)} pins · ${fmt(s.nets - 1)} nets · ${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` +
+    `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` + notesSummary();
+}
+
+function addGrid(x0, y0, x1, y1, item) {
+  const a = Math.floor(Math.min(x0, x1) / GC), b = Math.floor(Math.max(x0, x1) / GC), c = Math.floor(Math.min(y0, y1) / GC), d = Math.floor(Math.max(y0, y1) / GC);
+  if ((b - a + 1) * (d - c + 1) > 8000) return;
+  for (let i = a; i <= b; i++) for (let j = c; j <= d; j++) {
+    const k = i * 100000 + j;
+    let l = grid.get(k);
+    if (!l) grid.set(k, (l = []));
+    l.push(item);
+  }
+}
+
+function build() {
+  grid = new Map(); partBox = []; trkPath = [];
+  netName = B.nets; netPins = B.nets.map(() => []);
+  B.parts.forEach((p, pi) => {
+    let x0 = 1e12, y0 = 1e12, x1 = -1e12, y1 = -1e12;
+    const ext = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    p.p.forEach((q, qi) => {
+      ext(q[2] - q[4] / 2, q[3] - q[5] / 2); ext(q[2] + q[4] / 2, q[3] + q[5] / 2);
+      netPins[q[1]].push([pi, qi]);
+      addGrid(q[2] - q[4] / 2, q[3] - q[5] / 2, q[2] + q[4] / 2, q[3] + q[5] / 2, { t: 'pin', pi, qi });
+    });
+    for (let i = 0; i < p.o.length; i += 2) ext(p.o[i], p.o[i + 1]);
+    partBox[pi] = [x0, y0, x1, y1];
+    if (x1 > x0) addGrid(x0, y0, x1, y1, { t: 'part', pi });
+  });
+  const V = B.vias; viaPath = new Path2D();
+  for (let i = 0; i < V.length; i += 5) {
+    const r = Math.max(V[i + 2], 600) / 2;
+    viaPath.moveTo(V[i] + r, V[i + 1]); viaPath.arc(V[i], V[i + 1], r, 0, 6.2832);
+    addGrid(V[i] - r, V[i + 1] - r, V[i] + r, V[i + 1] + r, { t: 'via', i });
+  }
+  B.layers.forEach((n, li) => {
+    const T = B.tracks[li] || []; const by = new Map();
+    for (let i = 0; i < T.length; i += 6) {
+      const w = T[i + 4]; let p = by.get(w); if (!p) by.set(w, (p = new Path2D()));
+      p.moveTo(T[i], T[i + 1]); p.lineTo(T[i + 2], T[i + 3]);
+      addGrid(T[i], T[i + 1], T[i + 2], T[i + 3], { t: 'trk', li, i });
+    }
+    trkPath[li] = [...by];
+  });
+}
+
+// Fill streams: per pour  net, ringCount, then per ring  n, x0,y0 … x(n-1),y(n-1)
+function eachPour(Fl, fn) {
+  for (let k = 0; k < Fl.length;) {
+    const net = Fl[k], rings = Fl[k + 1], start = k + 2;
+    k = start;
+    for (let r = 0; r < rings; r++) k += 1 + 2 * Fl[k];
+    fn(net, start, rings);
+  }
+}
+function addPour(path, Fl, k, rings) {
+  for (let r = 0; r < rings; r++) {
+    const n = Fl[k++];
+    if (n >= 3) {
+      path.moveTo(Fl[k], Fl[k + 1]);
+      for (let i = 1; i < n; i++) path.lineTo(Fl[k + 2 * i], Fl[k + 2 * i + 1]);
+      path.closePath();
+    }
+    k += 2 * n;
+  }
+}
+function buildPours() {
+  pourPath = B.layers.map((n, li) => { const p = new Path2D(); eachPour(F[li] || [], (net, k, rings) => addPour(p, F[li], k, rings)); return p; });
+}
+
+// Geometry of one net, built once when it is selected.
+function buildNetGeom(n) {
+  const g = { n, tracks: [], pours: [], vias: new Path2D() };
+  for (let l = 0; l < B.layers.length; l++) {
+    const T = B.tracks[l] || [], by = new Map();
+    for (let i = 0; i < T.length; i += 6) if (T[i + 5] === n) {
+      const w = T[i + 4]; let p = by.get(w); if (!p) by.set(w, (p = new Path2D()));
+      p.moveTo(T[i], T[i + 1]); p.lineTo(T[i + 2], T[i + 3]);
+    }
+    g.tracks[l] = [...by];
+    const pp = new Path2D(); let any = false;
+    eachPour(F[l] || [], (net, k, rings) => { if (net === n) { addPour(pp, F[l], k, rings); any = true; } });
+    g.pours[l] = any ? pp : null;
+  }
+  const V = B.vias;
+  for (let i = 0; i < V.length; i += 5) if (V[i + 4] === n) { const r = Math.max(V[i + 2], 600) / 2; g.vias.moveTo(V[i] + r, V[i + 1]); g.vias.arc(V[i], V[i + 1], r, 0, 6.2832); }
+  return g;
+}
+
+// ------------------------------------------------------------ layers menu
+
+function layerUI() {
+  const el = $('layerPop');
+  el.innerHTML = `<label><input type="checkbox" data-k="pours" checked> Copper pours</label><label><input type="checkbox" data-k="tracks" checked> Traces</label><label><input type="checkbox" data-k="vias" checked> Vias</label><label><input type="checkbox" data-k="ghost" checked> Ghost other side</label><hr>` +
+    B.layers.map((n, i) => `<label><input type="checkbox" data-l="${i}" ${show.lay.has(i) ? 'checked' : ''}><span class="sw" style="background:${lcol(i)}"></span>${i + 1} · ${esc(n)}</label>`).join('') +
+    `<hr><small style="color:var(--mute)">A selected net shows its traces on every layer.</small>`;
+  el.onchange = (e) => { const t = e.target; if (t.dataset.k) show[t.dataset.k] = t.checked; else { const l = +t.dataset.l; t.checked ? show.lay.add(l) : show.lay.delete(l); } draw(); };
+}
+function syncLayers() { document.querySelectorAll('#layerPop [data-l]').forEach((c) => (c.checked = show.lay.has(+c.dataset.l))); }
+
+// ------------------------------------------------------------ view
+
+function resize() { DPR = window.devicePixelRatio || 1; W = stage.clientWidth; H = stage.clientHeight; cv.width = W * DPR; cv.height = H * DPR; draw(); }
+const M = () => (side ? -1 : 1);
+function setT() { const a = view.s * M() * DPR, d = -view.s * DPR; ctx.setTransform(a, 0, 0, d, (W * DPR) / 2 - a * view.cx, (H * DPR) / 2 - d * view.cy); }
+const toScr = (x, y) => [W / 2 + view.s * M() * (x - view.cx), H / 2 - view.s * (y - view.cy)];
+const toBrd = (sx, sy) => [view.cx + (sx - W / 2) / (view.s * M()), view.cy - (sy - H / 2) / view.s];
+
+function boardBounds() {
+  let x0 = 1e12, y0 = 1e12, x1 = -1e12, y1 = -1e12;
+  const o = B.outline;
+  for (let i = 0; i < o.length; i += 2) { x0 = Math.min(x0, o[i]); x1 = Math.max(x1, o[i]); y0 = Math.min(y0, o[i + 1]); y1 = Math.max(y1, o[i + 1]); }
+  if (x1 <= x0) for (const b of partBox) if (b[2] > b[0]) { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
+  if (x1 <= x0) { x0 = -100000; y0 = -100000; x1 = 100000; y1 = 100000; }
+  return [x0, y0, x1, y1];
+}
+function fit() {
+  if (!B) return;
+  const [x0, y0, x1, y1] = boardBounds();
+  view.cx = (x0 + x1) / 2; view.cy = (y0 + y1) / 2; view.s = Math.min(W / (x1 - x0), H / (y1 - y0)) * 0.94; draw();
+}
+function zoomTo(b, pad = 4) { view.cx = (b[0] + b[2]) / 2; view.cy = (b[1] + b[3]) / 2; view.s = Math.min(W / Math.max(b[2] - b[0], 3000), H / Math.max(b[3] - b[1], 3000)) / pad; draw(); }
+
+function pinPath(q, path) {
+  const w = q[4], h = q[5], x = q[2] - w / 2, y = q[3] - h / 2;
+  if (q[6][0] === 'c') { path.moveTo(q[2] + w / 2, q[3]); path.arc(q[2], q[3], Math.min(w, h) / 2, 0, 6.2832); }
+  else if (q[6][0] === 'o' || q[6][0] === 'u') { const r = Math.min(w, h) * (q[6][0] === 'o' ? 0.5 : 0.25); path.roundRect(x, y, w, h, r); }
+  else path.rect(x, y, w, h);
+}
+
+let raf = 0;
+function draw() { if (!raf) raf = requestAnimationFrame(render); }
+function render() {
+  raf = 0; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#070a08'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (!B) return;
+  setT();
+  const px = 1 / view.s, o = B.outline;
+  ctx.beginPath(); for (let i = 0; i < o.length; i += 4) { ctx.moveTo(o[i], o[i + 1]); ctx.lineTo(o[i + 2], o[i + 3]); }
+  ctx.strokeStyle = '#4e6b5c'; ctx.lineWidth = 2 * px; ctx.stroke();
+  const lays = [...show.lay].sort((a, b) => (side ? a - b : b - a));
+  if (show.pours) for (const l of lays) { ctx.globalAlpha = 0.22; ctx.fillStyle = lcol(l); ctx.fill(pourPath[l], 'evenodd'); }
+  ctx.globalAlpha = 1; ctx.lineCap = 'round';
+  if (show.tracks) for (const l of lays) { ctx.strokeStyle = lcol(l); ctx.globalAlpha = 0.75; for (const [w, p] of trkPath[l]) { ctx.lineWidth = Math.max(w, px); ctx.stroke(p); } }
+  ctx.globalAlpha = 1;
+  if (show.vias && view.s > 0.0012) { ctx.fillStyle = '#8a9a91'; ctx.globalAlpha = 0.7; ctx.fill(viaPath); ctx.globalAlpha = 1; }
+  // parts: other side ghost first
+  for (const pass of [1, 0]) {
+    const sd = pass ? 1 - side : side; if (pass && !show.ghost) continue;
+    ctx.globalAlpha = pass ? 0.18 : 1;
+    const ol = new Path2D(), pn = new Path2D(), pg = new Path2D(), pz = new Path2D();
+    B.parts.forEach((p, pi) => {
+      if (p.s !== sd) return; const b = partBox[pi];
+      if (p.o.length) for (let i = 0; i < p.o.length; i += 4) { ol.moveTo(p.o[i], p.o[i + 1]); ol.lineTo(p.o[i + 2], p.o[i + 3]); }
+      else if (b[2] > b[0]) ol.rect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+      for (const q of p.p) { const n = netName[q[1]]; pinPath(q, q[1] === 0 ? pz : n === 'GND' ? pg : pn); }
+    });
+    ctx.strokeStyle = '#b9c4be'; ctx.lineWidth = px * 1.2; ctx.stroke(ol);
+    ctx.fillStyle = '#d2a93b'; ctx.fill(pn); ctx.fillStyle = '#62707a'; ctx.fill(pg); ctx.fillStyle = '#3d4440'; ctx.fill(pz);
+  }
+  ctx.globalAlpha = 1;
+  // selected net
+  if (sel.net) {
+    const n = sel.net;
+    if (!netGeom || netGeom.n !== n) netGeom = buildNetGeom(n);
+    ctx.strokeStyle = '#14c8e6';
+    for (let l = 0; l < B.layers.length; l++) {
+      ctx.globalAlpha = show.lay.has(l) ? 1 : 0.55;
+      for (const [w, p] of netGeom.tracks[l]) { ctx.lineWidth = Math.max(w, 1.5 * px); ctx.stroke(p); }
+    }
+    ctx.fillStyle = '#14c8e6'; ctx.globalAlpha = 0.35;
+    for (const p of netGeom.pours) if (p) ctx.fill(p, 'evenodd');
+    ctx.globalAlpha = 1; ctx.fillStyle = '#7ff0ff'; ctx.fill(netGeom.vias);
+    const here = new Path2D(), there = new Path2D();
+    for (const [pi, qi] of netPins[n]) { const p = B.parts[pi], q = p.p[qi]; pinPath(q, p.s === side || q[6][1] === 't' ? here : there); }
+    ctx.fillStyle = '#14c8e6'; ctx.fill(here); ctx.globalAlpha = 0.6; ctx.fill(there); ctx.globalAlpha = 1;
+    ctx.strokeStyle = '#e8fbff'; ctx.lineWidth = 1.5 * px; ctx.stroke(here);
+  }
+  if (sel.part >= 0) { const b = partBox[sel.part], m = 8 * px; ctx.strokeStyle = '#ff4f8f'; ctx.lineWidth = 2 * px; ctx.strokeRect(b[0] - m, b[1] - m, b[2] - b[0] + 2 * m, b[3] - b[1] + 2 * m); }
+  labels();
+  drawMeasure();
+  $('legend').textContent = `${side ? 'Bottom (mirrored)' : 'Top'} · ${[...show.lay].map((l) => B.layers[l]).join(', ') || 'no copper layers'}`;
+}
+function labels() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const [ax, ay] = toBrd(0, 0), [bx, by] = toBrd(W, H), X0 = Math.min(ax, bx), X1 = Math.max(ax, bx), Y0 = Math.min(ay, by), Y1 = Math.max(ay, by);
+  let n = 0;
+  B.parts.forEach((p, pi) => {
+    if (p.s !== side || n > 700) return; const b = partBox[pi]; if (b[2] < X0 || b[0] > X1 || b[3] < Y0 || b[1] > Y1) return;
+    const w = (b[2] - b[0]) * view.s, h = (b[3] - b[1]) * view.s; if (w < 22 && h < 22) return;
+    const [sx, sy] = toScr((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), fs = Math.max(9, Math.min(22, (Math.min(w, h * 2.2) / Math.max(3, p.r.length)) * 1.5));
+    ctx.font = `600 ${fs}px "IBM Plex Mono",monospace`; ctx.fillStyle = pi === sel.part ? '#ff8fb8' : '#e6efe9'; ctx.globalAlpha = 0.85; ctx.fillText(p.r, sx, sy); n++;
+    if (view.s > 0.02) {
+      ctx.font = '10px "IBM Plex Mono",monospace'; ctx.fillStyle = '#0b0d0c'; ctx.globalAlpha = 1;
+      for (const q of p.p) { const qs = Math.min(q[4], q[5]) * view.s; if (qs < 14) continue; const [qx, qy] = toScr(q[2], q[3]); ctx.fillText(q[0], qx, qy); }
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ------------------------------------------------------------ measure tool
+
+const mmOf = (d) => d * UNIT_MM;
+function drawMeasure() {
+  if (!measure.a) return;
+  const [ax, ay] = toScr(...measure.a), b = measure.b || measure.hover;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.strokeStyle = '#ffd34f'; ctx.fillStyle = '#ffd34f'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(ax, ay, 4, 0, 6.2832); ctx.fill();
+  if (!b) return;
+  const [bx, by] = toScr(...b);
+  ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.arc(bx, by, 4, 0, 6.2832); ctx.fill();
+  const dx = b[0] - measure.a[0], dy = b[1] - measure.a[1], d = Math.hypot(dx, dy);
+  const txt = `${mmOf(d).toFixed(3)} mm · ${(d / 100).toFixed(1)} mil  (Δx ${mmOf(Math.abs(dx)).toFixed(2)}, Δy ${mmOf(Math.abs(dy)).toFixed(2)} mm)`;
+  ctx.font = '600 12px "IBM Plex Mono",monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+  const tw = ctx.measureText(txt).width, tx = Math.min((ax + bx) / 2 + 8, W - tw - 8), ty = Math.max((ay + by) / 2 - 6, 18);
+  ctx.fillStyle = '#000c'; ctx.fillRect(tx - 4, ty - 16, tw + 8, 20); ctx.fillStyle = '#ffd34f'; ctx.fillText(txt, tx, ty);
+}
+function snapPoint(sx, sy) {
+  const it = hit(sx, sy);
+  if (it && it.t === 'pin') { const q = B.parts[it.pi].p[it.qi]; return [q[2], q[3]]; }
+  if (it && it.t === 'via') return [B.vias[it.i], B.vias[it.i + 1]];
+  return toBrd(sx, sy);
+}
+function syncMeasureBtn() { $('measure').setAttribute('aria-pressed', measure.on); stage.classList.toggle('measuring', measure.on); }
+function toggleMeasure(on = !measure.on) { measure = { on, a: null, b: null }; syncMeasureBtn(); draw(); }
+$('measure').onclick = () => toggleMeasure();
+
+// ------------------------------------------------------------ hit testing / selection
+
+function hit(sx, sy) {
+  const [x, y] = toBrd(sx, sy), l = grid.get(Math.floor(x / GC) * 100000 + Math.floor(y / GC)) || [];
+  let best = null, bs = 1e18; const tol = 4 / view.s;
+  for (const it of l) {
+    let s = 1e18;
+    if (it.t === 'pin') { const p = B.parts[it.pi], q = p.p[it.qi]; if (p.s !== side && q[6][1] !== 't') continue; if (Math.abs(x - q[2]) <= q[4] / 2 + tol && Math.abs(y - q[3]) <= q[5] / 2 + tol) s = 0; }
+    else if (it.t === 'via' && show.vias) { const V = B.vias, i = it.i, r = Math.max(V[i + 2], 600) / 2 + tol; if (Math.hypot(x - V[i], y - V[i + 1]) <= r) s = 1; }
+    else if (it.t === 'trk' && show.tracks && show.lay.has(it.li)) {
+      const T = B.tracks[it.li], i = it.i, dx = T[i + 2] - T[i], dy = T[i + 3] - T[i + 1], L = dx * dx + dy * dy;
+      let u = L ? ((x - T[i]) * dx + (y - T[i + 1]) * dy) / L : 0; u = Math.max(0, Math.min(1, u));
+      if (Math.hypot(x - T[i] - u * dx, y - T[i + 1] - u * dy) <= T[i + 4] / 2 + tol) s = 2;
+    }
+    else if (it.t === 'part') { if (B.parts[it.pi].s !== side) continue; const b = partBox[it.pi]; if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) s = 3 + (b[2] - b[0]) * (b[3] - b[1]) * 1e-12; }
+    if (s < bs) { bs = s; best = it; }
+  }
+  return best;
+}
+const netOf = (it) => (it.t === 'pin' ? B.parts[it.pi].p[it.qi][1] : it.t === 'via' ? B.vias[it.i + 4] : it.t === 'trk' ? B.tracks[it.li][it.i + 5] : 0);
+
+function clearSel() {
+  const had = sel.net || sel.part >= 0;
+  sel = { net: 0, part: -1 };
+  if (had) showHome();
+  draw();
+}
+
+function selectNet(n, focus) {
+  sel.net = n; sel.part = -1; showNet(n);
+  if (focus) {
+    const L = netPins[n];
+    if (L.length) {
+      let b = [1e12, 1e12, -1e12, -1e12];
+      for (const [pi, qi] of L) { const q = B.parts[pi].p[qi]; b = [Math.min(b[0], q[2]), Math.min(b[1], q[3]), Math.max(b[2], q[2]), Math.max(b[3], q[3])]; }
+      const sides = new Set(L.map(([pi]) => B.parts[pi].s)); if (!sides.has(side)) setSide([...sides][0]);
+      zoomTo(b, 1.25);
+    }
+  }
+  draw();
+}
+function selectPart(pi, focus) { sel.part = pi; sel.net = 0; showPart(pi); if (focus) { if (B.parts[pi].s !== side) setSide(B.parts[pi].s); zoomTo(partBox[pi], 5); } draw(); }
+const nl = (n) => (n ? `<a data-net="${n}" class="${netName[n] === 'GND' ? 'gnd' : ''}">${esc(netName[n])}</a>${notes[netName[n]] ? ' <span class="note-flag" title="Has a note">●</span>' : ''}` : '<span class="gnd">—</span>');
+
+function showPart(pi) {
+  const p = B.parts[pi];
+  const sorted = p.p.map((q, i) => i).sort((a, b) => String(p.p[a][0]).localeCompare(String(p.p[b][0]), undefined, { numeric: true }));
+  $('info').innerHTML = `<h2>${esc(p.r)}</h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span></div>
+  <table>${sorted.map((i) => { const q = p.p[i]; return `<tr><td>${esc(q[0] || '·')}</td><td>${nl(q[1])}</td></tr>`; }).join('')}</table>`;
+}
+function showNet(n) {
+  const L = netPins[n].slice().sort((a, b) => B.parts[a[0]].r.localeCompare(B.parts[b[0]].r, undefined, { numeric: true }));
+  const big = L.length > 400;
+  let vias = 0; const V = B.vias; for (let i = 4; i < V.length; i += 5) if (V[i] === n) vias++;
+  let tl = 0; const lay = new Set();
+  for (let l = 0; l < B.layers.length; l++) { const T = B.tracks[l] || []; for (let i = 0; i < T.length; i += 6) if (T[i + 5] === n) { tl += Math.hypot(T[i + 2] - T[i], T[i + 3] - T[i + 1]); lay.add(B.layers[l]); } }
+  const name = netName[n], note = notes[name]?.text || '';
+  $('info').innerHTML = `<h2>${esc(name)}</h2><div class="sub">${L.length} pins · ${vias} vias · ${mmOf(tl).toFixed(1)} mm of trace${lay.size ? ' on ' + esc([...lay].join(', ')) : ''}</div>
+  <label class="sub" for="noteText">Notes (diode mode, voltage, resistance…) — kept in this browser only</label>
+  <textarea id="noteText" data-net="${esc(name)}" placeholder="e.g. 0.452 V diode · 3.3 V in S0 · 0 V in S5">${esc(note)}</textarea>
+  <p class="sub">Cyan pins are on this side; dimmer cyan are on the other side.</p>
+  <table>${(big ? L.slice(0, 400) : L).map(([pi, qi]) => { const p = B.parts[pi]; return `<tr><td>${p.s ? 'Bot' : 'Top'}</td><td><a data-part="${pi}">${esc(p.r)}</a>.${esc(p.p[qi][0])} <span class="gnd">${esc(p.d)}</span></td></tr>`; }).join('')}</table>${big ? `<p class="sub">Showing 400 of ${L.length}.</p>` : ''}`;
+}
+$('info').addEventListener('click', (e) => {
+  const a = e.target.closest('a');
+  if (a) { if (a.dataset.net) selectNet(+a.dataset.net, true); else if (a.dataset.part) selectPart(+a.dataset.part, true); return; }
+  const btn = e.target.closest('button[data-act]');
+  if (btn) noteAction(btn.dataset.act);
+});
+
+function setSide(s) {
+  side = s; $('sTop').setAttribute('aria-pressed', !s); $('sBot').setAttribute('aria-pressed', !!s);
+  const outer = s ? B.layers.length - 1 : 0;
+  if (show.lay.size <= 1) { show.lay = new Set([outer]); syncLayers(); }
+  draw();
+}
+$('sTop').onclick = () => setSide(0); $('sBot').onclick = () => setSide(1); $('fit').onclick = () => fit();
+
+// ------------------------------------------------------------ pointer
+
+const pts = new Map(); let drag = null, moved = false;
+stage.addEventListener('pointerdown', (e) => {
+  if (!B || e.target !== cv) return;
+  stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.offsetX, e.offsetY]); moved = false; drag = { x: e.offsetX, y: e.offsetY, cx: view.cx, cy: view.cy };
+  if (pts.size === 2) { const [a, b] = [...pts.values()]; drag.pd = Math.hypot(a[0] - b[0], a[1] - b[1]); drag.ps = view.s; drag.mid = toBrd((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); }
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!B) return;
+  const [x, y] = toBrd(e.offsetX, e.offsetY); $('coord').textContent = `${mmOf(x).toFixed(2)}, ${mmOf(y).toFixed(2)} mm`;
+  if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+  if (drag && pts.size === 2 && drag.pd) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); view.s = (drag.ps * d) / drag.pd; const [mx, my] = toBrd((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); view.cx += drag.mid[0] - mx; view.cy += drag.mid[1] - my; moved = true; draw(); return; }
+  if (drag && pts.size === 1) { const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) moved = true; if (moved) { view.cx = drag.cx - dx / (view.s * M()); view.cy = drag.cy + dy / view.s; draw(); } return; }
+  if (measure.on && measure.a && !measure.b) { measure.hover = snapPoint(e.offsetX, e.offsetY); draw(); }
+  const it = hit(e.offsetX, e.offsetY), tip = $('tip');
+  if (!it) { tip.style.display = 'none'; return; }
+  let t = '';
+  if (it.t === 'pin') { const p = B.parts[it.pi], q = p.p[it.qi]; t = `${p.r}.${q[0]}  ${netName[q[1]] || '(no net)'}`; }
+  else if (it.t === 'part') { const p = B.parts[it.pi]; t = `${p.r}  ${p.d}`; }
+  else t = `${it.t === 'via' ? 'via' : 'trace ' + B.layers[it.li]}  ${netName[netOf(it)]}`;
+  tip.textContent = t; tip.style.display = 'block'; tip.style.left = Math.min(e.offsetX + 14, W - tip.offsetWidth - 4) + 'px'; tip.style.top = e.offsetY + 16 + 'px';
+});
+const up = (e) => {
+  pts.delete(e.pointerId);
+  if (pts.size === 0) {
+    if (drag && !moved && B) {
+      if (measure.on) {
+        const p = snapPoint(e.offsetX, e.offsetY);
+        if (!measure.a || measure.b) measure = { on: true, a: p, b: null }; else measure.b = p;
+        draw();
+      } else {
+        const it = hit(e.offsetX, e.offsetY);
+        if (!it) { clearSel(); } else if (it.t === 'part') selectPart(it.pi, false); else selectNet(netOf(it), false);
+      }
+    }
+    drag = null;
+  } else if (pts.size === 1) { const [p] = [...pts.values()]; drag = { x: p[0], y: p[1], cx: view.cx, cy: view.cy }; }
+};
+stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+stage.addEventListener('pointerleave', () => ($('tip').style.display = 'none'));
+stage.addEventListener('wheel', (e) => {
+  if (!B) return;
+  e.preventDefault(); const [bx, by] = toBrd(e.offsetX, e.offsetY);
+  view.s *= Math.exp(-e.deltaY * 0.0015); view.s = Math.min(Math.max(view.s, 1e-5), 0.6);
+  const [ax, ay] = toBrd(e.offsetX, e.offsetY); view.cx += bx - ax; view.cy += by - ay; draw();
+}, { passive: false });
+
+// ------------------------------------------------------------ search
+
+let hits = [], hi = 0; const q = $('q'), sg = $('sugg');
+function doSearch() {
+  if (!B) return;
+  const s = q.value.trim().toUpperCase(); if (!s) { sg.style.display = 'none'; return; } hits = [];
+  B.parts.forEach((p, i) => { const r = p.r.toUpperCase(); if (r === s) hits.unshift({ t: 'part', i, sc: 0 }); else if (r.startsWith(s)) hits.push({ t: 'part', i, sc: 1 + r.length }); });
+  netName.forEach((n, i) => { if (!i) return; const u = n.toUpperCase(); if (u === s) hits.unshift({ t: 'net', i, sc: 0 }); else if (u.includes(s)) hits.push({ t: 'net', i, sc: (u.startsWith(s) ? 2 : 5) + u.length * 0.01 }); });
+  hits.sort((a, b) => a.sc - b.sc); hits = hits.slice(0, 40); hi = 0;
+  sg.innerHTML = hits.map((h, k) => h.t === 'part'
+    ? `<div data-k="${k}"><span class="mono">${esc(B.parts[h.i].r)}</span><small>${esc(B.parts[h.i].d)}</small></div>`
+    : `<div data-k="${k}"><span class="mono">${esc(netName[h.i])}${notes[netName[h.i]] ? ' <span class="note-flag">●</span>' : ''}</span><small>net · ${netPins[h.i].length} pins</small></div>`).join('') || '<div><small>No match</small></div>';
+  sg.style.display = 'block'; mark();
+}
+function mark() { [...sg.children].forEach((c, k) => c.classList.toggle('on', k === hi)); }
+function pick(k) { const h = hits[k]; if (!h) return; sg.style.display = 'none'; q.blur(); h.t === 'part' ? selectPart(h.i, true) : selectNet(h.i, true); }
+q.addEventListener('input', doSearch); q.addEventListener('focus', doSearch);
+q.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { hi = Math.min(hi + 1, hits.length - 1); mark(); e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { hi = Math.max(hi - 1, 0); mark(); e.preventDefault(); }
+  else if (e.key === 'Enter') pick(hi);
+  else if (e.key === 'Escape') { sg.style.display = 'none'; q.blur(); }
+});
+sg.addEventListener('pointerdown', (e) => { const d = e.target.closest('[data-k]'); if (d) { e.preventDefault(); pick(+d.dataset.k); } });
+q.addEventListener('blur', () => setTimeout(() => (sg.style.display = 'none'), 150));
+
+document.addEventListener('keydown', (e) => {
+  const tag = e.target.tagName;
+  if (tag === 'TEXTAREA' && e.key === 'Escape') { e.target.blur(); return; }
+  if (e.target === q || tag === 'TEXTAREA' || tag === 'INPUT') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) { if ((e.ctrlKey || e.metaKey) && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); $('file').click(); } return; }
+  if (e.key === 'o' || e.key === 'O') { $('file').click(); return; }
+  if (!B) return;
+  if (e.key === '/') { e.preventDefault(); q.focus(); }
+  else if (e.key === 'f' || e.key === 'F') fit();
+  else if (e.key === 'b' || e.key === 'B') setSide(1 - side);
+  else if (e.key === 'm' || e.key === 'M') toggleMeasure();
+  else if (e.key === 'Escape') { if (measure.on) toggleMeasure(false); clearSel(); }
+});
+
+new ResizeObserver(resize).observe(stage);
+
+// ------------------------------------------------------------ net notes (localStorage, per board)
+
+const notesKey = () => `bv.notes.${boardId}`;
+function loadNotes() { try { return JSON.parse(localStorage.getItem(notesKey()) || '{}'); } catch { return {}; } }
+function saveNotes() { try { if (Object.keys(notes).length) localStorage.setItem(notesKey(), JSON.stringify(notes)); else localStorage.removeItem(notesKey()); } catch {} }
+let noteTimer = 0;
+$('info').addEventListener('input', (e) => {
+  if (e.target.id !== 'noteText') return;
+  const name = e.target.dataset.net, text = e.target.value;
+  if (text.trim()) notes[name] = { text, updated: new Date().toISOString() }; else delete notes[name];
+  clearTimeout(noteTimer); noteTimer = setTimeout(saveNotes, 300);
+});
+function notesSummary() {
+  const names = Object.keys(notes).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const idx = new Map(netName.map((n, i) => [n, i]));
+  const list = names.map((n) => idx.has(n) ? `<tr><td></td><td><a data-net="${idx.get(n)}">${esc(n)}</a> <span class="gnd">${esc(notes[n].text.split('\n')[0].slice(0, 60))}</span></td></tr>` : '').join('');
+  return `<h2 style="font-size:16px;margin-top:18px">Net notes</h2>
+    <p>${names.length ? `${names.length} note${names.length > 1 ? 's' : ''} on this board.` : 'Select a net to add diode-mode readings or voltages. Notes stay in this browser.'}</p>
+    ${list ? `<table>${list}</table>` : ''}
+    <div class="row"><button class="tb" data-act="export" ${names.length ? '' : 'disabled'}>Export notes</button><button class="tb" data-act="import">Import notes</button></div>`;
+}
+function noteAction(act) {
+  if (act === 'export') {
+    const blob = new Blob([JSON.stringify({ app: 'brd-viewer', board: boardTitle, boardId, exported: new Date().toISOString(), notes }, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${boardTitle}-net-notes.json`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } else if (act === 'import') {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.json,application/json';
+    inp.onchange = async () => {
+      try {
+        const d = JSON.parse(await inp.files[0].text());
+        let n = 0; for (const [k, v] of Object.entries(d.notes || {})) if (v && typeof v.text === 'string') { notes[k] = { text: v.text, updated: v.updated || new Date().toISOString() }; n++; }
+        saveNotes(); toast(`Imported ${n} note${n === 1 ? '' : 's'}${d.boardId && d.boardId !== boardId ? ' (from a different board file)' : ''}.`);
+        if ($('boardInfo')) $('boardInfo').innerHTML = boardSummary();
+      } catch { toast('That file is not a notes export.'); }
+    };
+    inp.click();
+  }
+}
+
+// ------------------------------------------------------------ recent files (IndexedDB, opt-in)
+
+const remember = () => localStorage.getItem('bv.remember') === '1';
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('brd-viewer', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('recent', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function tx(mode, fn) {
+  const db = await idb();
+  return new Promise((res, rej) => {
+    const t = db.transaction('recent', mode), st = t.objectStore('recent'); let out;
+    Promise.resolve(fn(st)).then((v) => (out = v));
+    t.oncomplete = () => { db.close(); res(out); }; t.onerror = () => { db.close(); rej(t.error); };
+  });
+}
+const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+async function listRecent() { if (!('indexedDB' in self)) return []; const all = await tx('readonly', (st) => req(st.getAll())); return (all || []).sort((a, b) => b.opened - a.opened); }
+async function saveRecent(file) {
+  const id = `${file.name}|${file.size}|${file.lastModified}`;
+  await tx('readwrite', (st) => st.put({ id, name: file.name, size: file.size, opened: Date.now(), blob: file }));
+  const all = await listRecent();
+  for (const r of all.slice(5)) await tx('readwrite', (st) => st.delete(r.id));
+  renderRecent();
+}
+async function renderRecent() {
+  const el = $('recent');
+  if (!remember()) { el.innerHTML = ''; return; }
+  const all = await listRecent().catch(() => []);
+  el.innerHTML = all.length ? all.map((r) => `<div><button data-open="${esc(r.id)}" title="Open ${esc(r.name)}">${esc(r.name)} <span class="x">${(r.size / 1048576).toFixed(0)} MB</span></button><button class="x" data-del="${esc(r.id)}" aria-label="Forget ${esc(r.name)}">✕</button></div>`).join('') : '';
+}
+$('recent').addEventListener('click', async (e) => {
+  const o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]');
+  if (d) { await tx('readwrite', (st) => st.delete(d.dataset.del)); renderRecent(); }
+  else if (o) {
+    const r = await tx('readonly', (st) => req(st.get(o.dataset.open)));
+    if (r) openFile(new File([r.blob], r.name, { lastModified: Number(r.id.split('|')[2]) || Date.now() }));
+  }
+});
+$('remember').checked = remember();
+$('remember').addEventListener('change', async (e) => {
+  localStorage.setItem('bv.remember', e.target.checked ? '1' : '0');
+  if (!e.target.checked) {
+    await tx('readwrite', (st) => st.clear()).catch(() => {});
+    toast('Recent files removed from this device.');
+  }
+  renderRecent();
+});
+renderRecent();
+
+// ------------------------------------------------------------ misc
+
+function toast(msg, action) {
+  const t = $('toast');
+  t.innerHTML = esc(msg) + (action ? ` <button>${esc(action.label)}</button>` : '');
+  if (action) t.querySelector('button').onclick = action.fn;
+  t.style.display = 'block'; clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => (t.style.display = 'none'), action ? 15000 : 4000);
+}
+
+// Offline support: cache the app's own files after the first visit.
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) toast('A new version is ready.', { label: 'Reload', fn: () => location.reload() });
+  });
+}
+
+window.__bv = { openFile, get board() { return B; }, selectNet, selectPart };

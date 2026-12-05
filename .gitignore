@@ -1,0 +1,11 @@
+# Board files and exported board data are vendor-confidential: never commit them.
+*.[bB][rR][dD]
+board.json
+fills.json
+*-net-notes.json
+
+# Build output
+/build/
+/dist/
+node_modules/
+__pycache__/

@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Everything is local: no third-party hosts are allowed to load or receive anything. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Boardview · local Allegro .brd viewer</title>
+<meta name="description" content="Open Cadence Allegro .brd files in your browser. Parsed locally with WebAssembly; files never leave your device.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0e1210">
+<style>
+/* VOICE: bench instrument, quiet and exact.
+   IDEA: the board under a repair microscope; the page is the inspection lamp.
+   PICTURE: the full board canvas, edge to edge, with the selected net lit cyan.
+   COLOUR and TYPE: solder-mask black-green canvas, gold pads, cyan highlight; Plex Sans UI, Plex Mono for refdes/nets.
+   LAYOUT: thin toolbar, canvas fills the rest, inspector column at right (stacks under 760px). */
+@font-face{font-family:"IBM Plex Sans";font-weight:400;font-style:normal;font-display:swap;src:url(fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Sans";font-weight:600;font-style:normal;font-display:swap;src:url(fonts/ibm-plex-sans-latin-600-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:400;font-style:normal;font-display:swap;src:url(fonts/ibm-plex-mono-latin-400-normal.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:600;font-style:normal;font-display:swap;src:url(fonts/ibm-plex-mono-latin-600-normal.woff2) format("woff2")}
+:root{color-scheme:light dark;--bg:light-dark(#f4f5f2,#0e1210);--panel:light-dark(#ffffff,#151b18);--ink:light-dark(#141a17,#e4ebe6);--mute:light-dark(#5c6862,#8d9a93);--line:light-dark(#d9ddd8,#26302b);--hi:#14c8e6;--sel:#ff4f8f;--gold:#d2a93b}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "IBM Plex Sans",system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column}
+.mono{font-family:"IBM Plex Mono",ui-monospace,monospace}
+button,input,select{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+header{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;margin:0;font-weight:600;white-space:nowrap;max-width:34ch;overflow:hidden;text-overflow:ellipsis}
+header h1 span{color:var(--mute);font-weight:400}
+.search{position:relative;flex:1 1 240px;max-width:420px}
+.search input{width:100%;height:38px;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:0 10px;font-size:16px}
+.search input:focus-visible,button:focus-visible,summary:focus-visible,.drop label:focus-within{outline:2px solid var(--hi);outline-offset:1px}
+#sugg{position:absolute;z-index:5;top:42px;left:0;right:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;max-height:60vh;overflow:auto;display:none;box-shadow:0 8px 24px #0004}
+#sugg div{padding:7px 10px;cursor:pointer;display:flex;justify-content:space-between;gap:10px}
+#sugg div.on,#sugg div:hover{background:color-mix(in srgb,var(--hi) 18%,transparent)}
+#sugg small{color:var(--mute)}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:none;padding:0 12px;height:36px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.tb{border:1px solid var(--line);background:none;border-radius:8px;height:38px;padding:0 12px;cursor:pointer;white-space:nowrap}
+.tb.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tb[aria-pressed=true]{background:color-mix(in srgb,var(--hi) 22%,transparent);border-color:var(--hi)}
+details.layers{position:relative}
+details.layers summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:8px;height:38px;display:flex;align-items:center;padding:0 12px}
+details.layers .pop{position:absolute;z-index:6;top:44px;left:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:250px;box-shadow:0 8px 24px #0004}
+.pop label{display:flex;align-items:center;gap:8px;padding:3px 0;white-space:nowrap}
+.pop .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+.pop hr{border:0;border-top:1px solid var(--line);margin:6px 0}
+.needs-board{transition:opacity .15s}
+body:not(.loaded) .needs-board{opacity:.4;pointer-events:none}
+
+main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:0}
+#stage{position:relative;background:#070a08;overflow:hidden;touch-action:none;cursor:crosshair}
+#stage.measuring{cursor:cell}
+#cv{position:absolute;inset:0;width:100%;height:100%}
+#tip{position:absolute;pointer-events:none;background:#000c;color:#e8f3ee;padding:4px 8px;border-radius:6px;font:12px "IBM Plex Mono",monospace;display:none;white-space:nowrap}
+#coord{position:absolute;left:10px;bottom:8px;color:#7f948a;font:12px "IBM Plex Mono",monospace;pointer-events:none}
+#legend{position:absolute;right:10px;bottom:8px;color:#7f948a;font:12px "IBM Plex Sans",sans-serif;pointer-events:none;text-align:right}
+
+/* Open / drop / progress card */
+.drop{position:absolute;inset:0;display:grid;place-items:center;padding:20px;color:#c9d6cf;z-index:3}
+.drop .card{width:min(460px,100%);border:1.5px dashed #3a4a42;border-radius:14px;padding:28px 26px;text-align:center;background:#0b0f0dcc}
+.drop h2{margin:0 0 6px;font-size:20px;font-weight:600;color:#e8f3ee}
+.drop p{margin:6px 0;color:#9fb2a8;font-size:14px}
+.drop .pick{display:inline-block;margin:14px 0 6px;background:#e4ebe6;color:#0e1210;border-radius:8px;padding:9px 16px;cursor:pointer;font-weight:600}
+.drop .pick input{position:absolute;width:1px;height:1px;opacity:0}
+.drop .lock{font-size:13px;color:#8fd8c4}
+.drop .err{color:#ff9db8;font-size:14px;margin-top:10px;overflow-wrap:anywhere}
+.drop progress{width:100%;height:8px;margin:14px 0 4px;accent-color:var(--hi)}
+.drop .status{font:13px "IBM Plex Mono",monospace;color:#9fb2a8}
+.drop label.remember{display:flex;gap:8px;align-items:center;justify-content:center;font-size:13px;color:#9fb2a8;margin-top:10px}
+.drop .recent{margin-top:14px;text-align:left;font-size:13px}
+.drop .recent div{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid #23302a}
+.drop .recent button{background:none;border:0;color:#cfe3d9;cursor:pointer;padding:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.drop .recent button:hover{color:var(--hi)}
+.drop .recent .x{color:#6f8279;flex:none}
+body.dragging .drop,body.dragging #dragHint{display:grid!important}
+#dragHint{display:none;position:fixed;inset:0;z-index:50;place-items:center;background:#14c8e622;border:3px dashed var(--hi);color:#e8fbff;font:600 22px "IBM Plex Sans",sans-serif;pointer-events:none}
+
+aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:14px 16px}
+aside h2{font-size:22px;line-height:1.1;margin:0 0 4px;font-family:"IBM Plex Mono",monospace;overflow-wrap:anywhere}
+aside .sub{color:var(--mute);font-size:13px;margin-bottom:12px;overflow-wrap:anywhere}
+aside .kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px;margin-bottom:12px}
+aside .kv b{font-weight:400;color:var(--mute)}
+aside table{width:100%;border-collapse:collapse;font:13px "IBM Plex Mono",monospace}
+aside td{padding:4px 4px;border-top:1px solid var(--line);vertical-align:top}
+aside td:first-child{color:var(--mute);width:5.5em}
+aside a{color:inherit;text-decoration:none;border-bottom:1px dotted var(--mute);cursor:pointer;overflow-wrap:anywhere}
+aside a:hover{color:var(--hi);border-color:var(--hi)}
+aside .gnd{color:var(--mute)}
+aside .empty p{color:var(--mute);font-size:14px}
+aside kbd{font:12px "IBM Plex Mono",monospace;border:1px solid var(--line);border-radius:4px;padding:0 5px}
+aside textarea{width:100%;min-height:70px;resize:vertical;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:8px;font:13px "IBM Plex Mono",monospace;color:inherit;margin:0 0 12px}
+aside .row{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+aside .row .tb{height:32px;font-size:13px}
+aside .note-flag{color:var(--gold)}
+.chip{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;border:1px solid var(--line);margin-right:4px}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:14px;display:none;z-index:60}
+#toast button{background:none;border:0;color:inherit;text-decoration:underline;cursor:pointer;padding:0 0 0 8px}
+@media(max-width:760px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 38vh}aside{border-left:0;border-top:1px solid var(--line)}header h1 span{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Boardview <span>local .brd viewer</span></h1>
+  <button class="tb primary" id="openBtn" title="Open a .brd file (O)">Open .brd</button>
+  <div class="search needs-board"><input id="q" type="search" placeholder="Part or net — U1, GND, PLTRST…" autocomplete="off" spellcheck="false" aria-label="Search parts and nets"><div id="sugg" role="listbox"></div></div>
+  <div class="seg needs-board" role="group" aria-label="Board side"><button id="sTop" aria-pressed="true">Top</button><button id="sBot" aria-pressed="false">Bottom</button></div>
+  <details class="layers needs-board"><summary>Layers</summary><div class="pop" id="layerPop"></div></details>
+  <button class="tb needs-board" id="measure" aria-pressed="false" title="Measure distance (M)">Measure</button>
+  <button class="tb needs-board" id="fit" title="Fit board (F)">Fit</button>
+</header>
+
+<main>
+  <div id="stage">
+    <canvas id="cv"></canvas>
+    <div class="drop" id="drop">
+      <div class="card">
+        <div id="openView">
+          <h2>Open an Allegro board</h2>
+          <p>Drop a Cadence Allegro <span class="mono">.brd</span> anywhere on this page, or</p>
+          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,application/octet-stream"></label>
+          <p class="lock">The file is read and parsed in this browser tab with WebAssembly. It is never uploaded.</p>
+          <label class="remember"><input type="checkbox" id="remember"> Keep recent files on this device</label>
+          <div class="recent" id="recent"></div>
+          <div class="err" id="err" role="alert"></div>
+        </div>
+        <div id="busyView" hidden>
+          <h2 id="busyName">Opening…</h2>
+          <progress id="prog" max="100"></progress>
+          <div class="status" id="status" aria-live="polite">Reading file…</div>
+        </div>
+      </div>
+    </div>
+    <div id="tip"></div>
+    <div id="coord"></div>
+    <div id="legend"></div>
+  </div>
+  <aside id="info">
+    <div class="empty">
+      <h2>Inspector</h2>
+      <p>Click a pin, via or trace to light up its net on both sides. Click a part body to list its pins. Search finds parts and nets.</p>
+      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>O</kbd> open · <kbd>Esc</kbd> clear</p>
+      <div id="boardInfo"></div>
+    </div>
+  </aside>
+</main>
+<div id="dragHint">Drop the .brd to open it</div>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

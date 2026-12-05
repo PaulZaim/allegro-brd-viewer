@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Runs the wasm parser in Node on a local .brd and checks the result.
+//
+//   node test/sanity.mjs path/to/board.brd [expect.json ...]
+//
+// With no expect files, every test/expect-*.json whose "detect" part is on
+// the board is applied. Prints stats either way. Nothing is written to disk.
+import { readFile, readdir } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { parseBrd } from '../web/parse-core.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const [brdPath, ...expectArgs] = process.argv.slice(2);
+if (!brdPath) {
+  console.error('usage: node test/sanity.mjs board.brd [expect.json ...]');
+  process.exit(2);
+}
+
+// Load the exact browser build; hand it the .wasm bytes since there is no
+// fetch() of local files in Node.
+const buildDir = path.join(here, '../build/web');
+const { default: createBrdParser } = await import(path.join(buildDir, 'brdparse.mjs'));
+const wasmBinary = await readFile(path.join(buildDir, 'brdparse.wasm'));
+const bytes = await readFile(brdPath);
+
+let lastPct = -1;
+const t0 = performance.now();
+const { json, bufs, heapBytes } = await parseBrd(createBrdParser, bytes, (phase, done, max) => {
+  if (phase === 0) {
+    const pct = Math.floor((100 * done) / Math.max(max, 1));
+    if (pct >= lastPct + 10) { process.stderr.write(`parsing ${pct}%\n`); lastPct = pct; }
+  } else if (done === 0) process.stderr.write('extracting\n');
+}, { wasmBinary });
+const ms = performance.now() - t0;
+const B = JSON.parse(json);
+
+console.log(`parsed ${(bytes.length / 1048576).toFixed(1)} MB in ${(ms / 1000).toFixed(2)} s, wasm heap ${(heapBytes / 1048576).toFixed(0)} MB`);
+console.log(`Allegro ${B.allegro}, ${B.layers.length} copper layers: ${B.layers.join(', ')}`);
+console.log('stats', B.stats);
+
+// Cross-check the buffers against the stats.
+let failures = 0;
+const check = (cond, msg) => { console.log(`${cond ? 'ok  ' : 'FAIL'} ${msg}`); if (!cond) failures++; };
+const trackSegs = B.bufs.tracks.reduce((n, i) => n + bufs[i].length / 6, 0);
+check(bufs[B.bufs.vias].length / 5 === B.stats.vias, `via buffer holds ${B.stats.vias} vias`);
+check(trackSegs === B.stats.trackSegments, `track buffers hold ${B.stats.trackSegments} segments`);
+let pours = 0;
+for (const i of B.bufs.fills) {
+  const F = bufs[i];
+  for (let k = 0; k < F.length;) { const rings = F[k + 1]; k += 2; for (let r = 0; r < rings; r++) k += 1 + 2 * F[k]; pours++; if (k > F.length) { check(false, 'fill stream overruns'); break; } }
+}
+check(pours === B.stats.pours, `fill streams hold ${B.stats.pours} pours`);
+
+let expects = expectArgs;
+if (!expects.length) expects = (await readdir(here)).filter(f => /^expect-.*\.json$/.test(f)).map(f => path.join(here, f));
+const parts = new Map(B.parts.map(p => [p.r, p]));
+for (const f of expects) {
+  const E = JSON.parse(await readFile(f, 'utf8'));
+  if (E.detect && !parts.has(E.detect.part) && !expectArgs.length) continue;
+  console.log(`\nchecking ${E.board}`);
+  for (const [k, v] of Object.entries(E.stats || {})) check(B.stats[k] === v, `${k} = ${B.stats[k]} (expected ${v})`);
+  for (const [k, [v, tol]] of Object.entries(E.approx || {})) check(Math.abs(B.stats[k] - v) <= v * tol, `${k} = ${B.stats[k]} (expected about ${v})`);
+  if (E.layers) check(JSON.stringify(B.layers) === JSON.stringify(E.layers), 'copper layer names');
+  for (const [ref, pin, net] of E.pins || []) {
+    const p = parts.get(ref);
+    const got = p ? p.p.filter(q => q[0] === pin).map(q => B.nets[q[1]]) : [];
+    check(got.length === 1 && got[0] === net, `${ref} pin ${pin} = ${got.join('|') || '(missing)'} (expected ${net})`);
+  }
+}
+
+if (failures) { console.log(`\n${failures} check(s) failed`); process.exit(1); }
+console.log('\nall checks passed');
