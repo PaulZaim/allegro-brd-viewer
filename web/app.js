@@ -11,6 +11,15 @@ const fmt = (n) => n.toLocaleString('en-US');
 const cv = $('cv'), ctx = cv.getContext('2d'), stage = $('stage');
 const LCOL = ['#d9533f', '#3a8f5c', '#c78a2c', '#4a9a77', '#b14fc4', '#2f9fb8', '#5c9a3f', '#c76a8c', '#7c8f3a', '#3f72d9'];
 const lcol = (i) => LCOL[i % LCOL.length];
+
+// Canvas colours per theme. The page chrome follows CSS light-dark().
+const THEMES = {
+  dark: { bg: '#070a08', outline: '#4e6b5c', partOl: '#b9c4be', label: '#e6efe9', labelSel: '#ff8fb8', via: '#8a9a91',
+    netVia: '#7ff0ff', netEdge: '#e8fbff', measure: '#ffd34f', measureBg: '#000000cc', pourA: 0.22, trackA: 0.75, ghostA: 0.18 },
+  light: { bg: '#eef1ec', outline: '#6d8578', partOl: '#4f5c55', label: '#18201c', labelSel: '#c2185b', via: '#7d8a83',
+    netVia: '#0b8fa6', netEdge: '#0b5563', measure: '#8a5a00', measureBg: '#ffffffdd', pourA: 0.28, trackA: 0.85, ghostA: 0.24 },
+};
+let theme = 'dark', C = THEMES.dark;
 const UNIT_MM = 0.000254;      // coordinates are 0.01 mil
 const GC = 4000;               // hit-test grid cell, 40 mil
 
@@ -273,6 +282,42 @@ function fit() {
   const [x0, y0, x1, y1] = boardBounds();
   view.cx = (x0 + x1) / 2; view.cy = (y0 + y1) / 2; view.s = Math.min(W / (x1 - x0), H / (y1 - y0)) * 0.94; draw();
 }
+const WHEEL_ZOOM = Math.log(1.45) / 100;
+const clampScale = (s) => Math.min(Math.max(s, 1e-5), 0.6);
+
+// Animated zoom about a screen point (buttons and +/- keys).
+let zoomAnim = 0;
+function zoomBy(factor, sx = W / 2, sy = H / 2) {
+  if (!B) return;
+  cancelAnimationFrame(zoomAnim);
+  const [bx, by] = toBrd(sx, sy), s0 = view.s, s1 = clampScale(view.s * factor), t0 = performance.now(), dur = 160;
+  const step = (now) => {
+    const t = Math.min(1, (now - t0) / dur), e = 1 - (1 - t) ** 3;
+    view.s = s0 * Math.pow(s1 / s0, e);
+    const [ax, ay] = toBrd(sx, sy); view.cx += bx - ax; view.cy += by - ay;
+    interacting(); render();
+    if (t < 1) zoomAnim = requestAnimationFrame(step);
+  };
+  zoomAnim = requestAnimationFrame(step);
+}
+$('zoomIn').onclick = () => zoomBy(2);
+$('zoomOut').onclick = () => zoomBy(0.5);
+$('zoomFit').onclick = () => fit();
+
+// Light / dark theme: follows the system until the user picks one.
+const systemTheme = () => (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+function applyTheme(t) {
+  theme = t; C = THEMES[t];
+  document.documentElement.dataset.theme = t;
+  const btn = $('themeBtn');
+  btn.setAttribute('aria-label', t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+  btn.title = btn.getAttribute('aria-label');
+  btn.textContent = t === 'dark' ? '☀' : '☾';
+  document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#0e1210' : '#f4f5f2';
+  draw();
+}
+$('themeBtn').onclick = () => { const t = theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('bv.theme', t); } catch {} applyTheme(t); };
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!localStorage.getItem('bv.theme')) applyTheme(systemTheme()); });
 function zoomTo(b, pad = 4) { view.cx = (b[0] + b[2]) / 2; view.cy = (b[1] + b[3]) / 2; view.s = Math.min(W / Math.max(b[2] - b[0], 3000), H / Math.max(b[3] - b[1], 3000)) / pad; draw(); }
 
 function pinPath(q, path) {
@@ -320,7 +365,7 @@ function buildSidePaths() {
   });
 }
 
-const staticKey = () => `${loadGen}|${side}|${[...show.lay].sort().join(',')}|${+show.pours}${+show.tracks}${+show.vias}${+show.ghost}`;
+const staticKey = () => `${theme}|${loadGen}|${side}|${[...show.lay].sort().join(',')}|${+show.pours}${+show.tracks}${+show.vias}${+show.ghost}`;
 const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${W}x${H}@${DPR}`;
 
 // Static scene in board coordinates. g's transform maps board units to
@@ -328,19 +373,19 @@ const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${W}x${H}@${DPR}`;
 function drawStatic(g, px, viaScale) {
   const o = B.outline;
   g.beginPath(); for (let i = 0; i < o.length; i += 4) { g.moveTo(o[i], o[i + 1]); g.lineTo(o[i + 2], o[i + 3]); }
-  g.strokeStyle = '#4e6b5c'; g.lineWidth = 2 * px; g.stroke();
+  g.strokeStyle = C.outline; g.lineWidth = 2 * px; g.stroke();
   const lays = [...show.lay].sort((a, b) => (side ? a - b : b - a));
-  if (show.pours) for (const l of lays) { g.globalAlpha = 0.22; g.fillStyle = lcol(l); g.fill(pourPath[l], 'evenodd'); }
+  if (show.pours) for (const l of lays) { g.globalAlpha = C.pourA; g.fillStyle = lcol(l); g.fill(pourPath[l], 'evenodd'); }
   g.globalAlpha = 1; g.lineCap = 'round';
-  if (show.tracks) for (const l of lays) { g.strokeStyle = lcol(l); g.globalAlpha = 0.75; for (const [w, p] of trkPath[l]) { g.lineWidth = Math.max(w, px); g.stroke(p); } }
+  if (show.tracks) for (const l of lays) { g.strokeStyle = lcol(l); g.globalAlpha = C.trackA; for (const [w, p] of trkPath[l]) { g.lineWidth = Math.max(w, px); g.stroke(p); } }
   g.globalAlpha = 1;
   // Vias below ~half a pixel are invisible noise; skip them.
-  if (show.vias && viaScale > 0.0012) { g.fillStyle = '#8a9a91'; g.globalAlpha = 0.7; g.fill(viaPath); g.globalAlpha = 1; }
+  if (show.vias && viaScale > 0.0012) { g.fillStyle = C.via; g.globalAlpha = 0.7; g.fill(viaPath); g.globalAlpha = 1; }
   for (const pass of [1, 0]) {
     const sd = pass ? 1 - side : side; if (pass && !show.ghost) continue;
     const P = sidePaths[sd];
-    g.globalAlpha = pass ? 0.18 : 1;
-    g.strokeStyle = '#b9c4be'; g.lineWidth = px * 1.2; g.stroke(P.ol);
+    g.globalAlpha = pass ? C.ghostA : 1;
+    g.strokeStyle = C.partOl; g.lineWidth = px * 1.2; g.stroke(P.ol);
     g.fillStyle = '#d2a93b'; g.fill(P.pn); g.fillStyle = '#62707a'; g.fill(P.pg); g.fillStyle = '#3d4440'; g.fill(P.pz);
   }
   g.globalAlpha = 1;
@@ -394,7 +439,7 @@ function cacheScale() {
 // unit as the screen (slight upscaling is not noticeable).
 const cacheUsable = () => view.s * DPR <= cacheScale() * 1.15;
 
-function clearCanvas() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#070a08'; ctx.fillRect(0, 0, cv.width, cv.height); }
+function clearCanvas() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = C.bg; ctx.fillRect(0, 0, cv.width, cv.height); }
 
 // Draw the last full frame moved/scaled to the current view.
 function drawSnapshot() {
@@ -456,7 +501,7 @@ function render() {
     }
     ctx.fillStyle = '#14c8e6'; ctx.globalAlpha = 0.35;
     for (const p of netGeom.pours) if (p) ctx.fill(p, 'evenodd');
-    ctx.globalAlpha = 1; ctx.fillStyle = '#7ff0ff'; ctx.fill(netGeom.vias);
+    ctx.globalAlpha = 1; ctx.fillStyle = C.netVia; ctx.fill(netGeom.vias);
     if (!netGeom.pins || netGeom.side !== side) {
       const here = new Path2D(), there = new Path2D();
       for (const [pi, qi] of netPins[n]) { const p = B.parts[pi], q = p.p[qi]; pinPath(q, p.s === side || q[6][1] === 't' ? here : there); }
@@ -464,7 +509,7 @@ function render() {
     }
     const { here, there } = netGeom.pins;
     ctx.fillStyle = '#14c8e6'; ctx.fill(here); ctx.globalAlpha = 0.6; ctx.fill(there); ctx.globalAlpha = 1;
-    ctx.strokeStyle = '#e8fbff'; ctx.lineWidth = 1.5 * px; ctx.stroke(here);
+    ctx.strokeStyle = C.netEdge; ctx.lineWidth = 1.5 * px; ctx.stroke(here);
   }
   if (sel.part >= 0) { const b = partBox[sel.part], m = 8 * px; ctx.strokeStyle = '#ff4f8f'; ctx.lineWidth = 2 * px; ctx.strokeRect(b[0] - m, b[1] - m, b[2] - b[0] + 2 * m, b[3] - b[1] + 2 * m); }
   labels();
@@ -481,7 +526,7 @@ function labels() {
     if (p.s !== side || n > 700) return; const b = partBox[pi]; if (b[2] < X0 || b[0] > X1 || b[3] < Y0 || b[1] > Y1) return;
     const w = (b[2] - b[0]) * view.s, h = (b[3] - b[1]) * view.s; if (w < 22 && h < 22) return;
     const [sx, sy] = toScr((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), fs = Math.max(9, Math.min(22, (Math.min(w, h * 2.2) / Math.max(3, p.r.length)) * 1.5));
-    ctx.font = `600 ${fs}px "IBM Plex Mono",monospace`; ctx.fillStyle = pi === sel.part ? '#ff8fb8' : '#e6efe9'; ctx.globalAlpha = 0.85; ctx.fillText(p.r, sx, sy); n++;
+    ctx.font = `600 ${fs}px "IBM Plex Mono",monospace`; ctx.fillStyle = pi === sel.part ? C.labelSel : C.label; ctx.globalAlpha = 0.85; ctx.fillText(p.r, sx, sy); n++;
     if (view.s > 0.02) {
       ctx.font = '10px "IBM Plex Mono",monospace'; ctx.fillStyle = '#0b0d0c'; ctx.globalAlpha = 1;
       for (const q of p.p) { const qs = Math.min(q[4], q[5]) * view.s; if (qs < 14) continue; const [qx, qy] = toScr(q[2], q[3]); ctx.fillText(q[0], qx, qy); }
@@ -497,7 +542,7 @@ function drawMeasure() {
   if (!measure.a) return;
   const [ax, ay] = toScr(...measure.a), b = measure.b || measure.hover;
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  ctx.strokeStyle = '#ffd34f'; ctx.fillStyle = '#ffd34f'; ctx.lineWidth = 1.5;
+  ctx.strokeStyle = C.measure; ctx.fillStyle = C.measure; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.arc(ax, ay, 4, 0, 6.2832); ctx.fill();
   if (!b) return;
   const [bx, by] = toScr(...b);
@@ -507,7 +552,7 @@ function drawMeasure() {
   const txt = `${mmOf(d).toFixed(3)} mm · ${(d / 100).toFixed(1)} mil  (Δx ${mmOf(Math.abs(dx)).toFixed(2)}, Δy ${mmOf(Math.abs(dy)).toFixed(2)} mm)`;
   ctx.font = '600 12px "IBM Plex Mono",monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   const tw = ctx.measureText(txt).width, tx = Math.min((ax + bx) / 2 + 8, W - tw - 8), ty = Math.max((ay + by) / 2 - 6, 18);
-  ctx.fillStyle = '#000c'; ctx.fillRect(tx - 4, ty - 16, tw + 8, 20); ctx.fillStyle = '#ffd34f'; ctx.fillText(txt, tx, ty);
+  ctx.fillStyle = C.measureBg; ctx.fillRect(tx - 4, ty - 16, tw + 8, 20); ctx.fillStyle = C.measure; ctx.fillText(txt, tx, ty);
 }
 function snapPoint(sx, sy) {
   const it = hit(sx, sy);
@@ -641,7 +686,11 @@ stage.addEventListener('pointerleave', () => ($('tip').style.display = 'none'));
 stage.addEventListener('wheel', (e) => {
   if (!B) return;
   e.preventDefault(); const [bx, by] = toBrd(e.offsetX, e.offsetY);
-  view.s *= Math.exp(-e.deltaY * 0.0015); view.s = Math.min(Math.max(view.s, 1e-5), 0.6);
+  // deltaY is pixels (Chrome/Edge/Safari), lines (Firefox) or pages. One mouse
+  // notch (~100 px) zooms about 1.45x; trackpad pinches send small deltas.
+  let dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? H : 1);
+  dy = Math.max(-300, Math.min(300, dy));
+  view.s *= Math.exp(-dy * WHEEL_ZOOM); view.s = clampScale(view.s);
   const [ax, ay] = toBrd(e.offsetX, e.offsetY); view.cx += bx - ax; view.cy += by - ay; interacting(); draw();
 }, { passive: false });
 
@@ -682,6 +731,8 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'f' || e.key === 'F') fit();
   else if (e.key === 'b' || e.key === 'B') setSide(1 - side);
   else if (e.key === 'm' || e.key === 'M') toggleMeasure();
+  else if (e.key === '+' || e.key === '=') zoomBy(2);
+  else if (e.key === '-' || e.key === '_') zoomBy(0.5);
   else if (e.key === 'Escape') { if (measure.on) toggleMeasure(false); clearSel(); }
 });
 
@@ -797,5 +848,7 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     if (hadController) toast('A new version is ready.', { label: 'Reload', fn: () => location.reload() });
   });
 }
+
+applyTheme(localStorage.getItem('bv.theme') || systemTheme());
 
 window.__bv = { openFile, get board() { return B; }, selectNet, selectPart };
