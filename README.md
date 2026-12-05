@@ -44,6 +44,8 @@ Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad
 * `src/wasm_api.cpp`: a plain C ABI (`brd_alloc`, `brd_run`, `brd_json`, `brd_buf_*`, `brd_free`), with progress reported once every 16k objects.
 * `web/`: the viewer (`index.html`, `app.js`), the worker, and a service worker that caches the app's own files for offline use. It never sees board data, because files are read from disk with no `fetch()`.
 
+Drawing stays responsive on large boards in three ways. While you zoom or pan, the last frame is moved and scaled as a picture, and a sharp redraw follows about 120 ms after you stop. When zoomed out, the static board (pours, traces, vias, both sides' parts) is drawn from a cached bitmap, with half-size copies for further zoom-out, instead of redrawing every object. Part and pin shapes are built once per board.
+
 Each file gets a fresh worker, which is terminated once the result arrives, so the parser's memory (about 360 MB of wasm heap for an 80 MB board) is released right away.
 
 ## Building locally

@@ -126,10 +126,12 @@ function loadBoard(json, bufs, fileName) {
   notes = loadNotes();
 
   side = 0; sel = { net: 0, part: -1 }; netGeom = null; measure = { on: false, a: null, b: null };
+  loadGen++; sceneCache.clear(); snap = null;
   show = { pours: true, tracks: true, vias: true, ghost: true, lay: new Set([0]) };
   syncMeasureBtn();
   build();
   buildPours();
+  buildSidePaths();
   layerUI();
   $('title').innerHTML = `${esc(boardTitle)} <span>Allegro ${esc(B.allegro || '?')}</span>`;
   document.title = `${boardTitle} · Boardview`;
@@ -280,25 +282,33 @@ function pinPath(q, path) {
   else path.rect(x, y, w, h);
 }
 
-let raf = 0;
+// Rendering
+//
+// A frame is the static scene (outline, pours, traces, vias, ghost side,
+// parts of this side) plus a live overlay (selected net/part, labels,
+// measure). Three things keep it fast:
+//  1. While zooming or panning, the last full frame is stretched/moved as a
+//     picture; a sharp redraw follows ~120 ms after the last input.
+//  2. When zoomed out, the static scene is drawn from a cached high-res
+//     bitmap of the whole board instead of re-rasterising every object.
+//  3. Part outline and pin paths are built once per board, not per frame.
+let raf = 0, moving = false, settleTimer = 0, loadGen = 0;
+let snap = null;            // { canvas, s, cx, cy, key }
+const sceneCache = new Map(); // key -> { canvas, c, x0, y0 }   (at most 2: one per side)
+let sidePaths = [];         // per side: { ol, pn, pg, pz }
+const CACHE_MAX_DIM = 6144, CACHE_MAX_AREA = 20e6;
+
 function draw() { if (!raf) raf = requestAnimationFrame(render); }
-function render() {
-  raf = 0; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#070a08'; ctx.fillRect(0, 0, cv.width, cv.height);
-  if (!B) return;
-  setT();
-  const px = 1 / view.s, o = B.outline;
-  ctx.beginPath(); for (let i = 0; i < o.length; i += 4) { ctx.moveTo(o[i], o[i + 1]); ctx.lineTo(o[i + 2], o[i + 3]); }
-  ctx.strokeStyle = '#4e6b5c'; ctx.lineWidth = 2 * px; ctx.stroke();
-  const lays = [...show.lay].sort((a, b) => (side ? a - b : b - a));
-  if (show.pours) for (const l of lays) { ctx.globalAlpha = 0.22; ctx.fillStyle = lcol(l); ctx.fill(pourPath[l], 'evenodd'); }
-  ctx.globalAlpha = 1; ctx.lineCap = 'round';
-  if (show.tracks) for (const l of lays) { ctx.strokeStyle = lcol(l); ctx.globalAlpha = 0.75; for (const [w, p] of trkPath[l]) { ctx.lineWidth = Math.max(w, px); ctx.stroke(p); } }
-  ctx.globalAlpha = 1;
-  if (show.vias && view.s > 0.0012) { ctx.fillStyle = '#8a9a91'; ctx.globalAlpha = 0.7; ctx.fill(viaPath); ctx.globalAlpha = 1; }
-  // parts: other side ghost first
-  for (const pass of [1, 0]) {
-    const sd = pass ? 1 - side : side; if (pass && !show.ghost) continue;
-    ctx.globalAlpha = pass ? 0.18 : 1;
+
+// Call on every zoom/pan input: frames use the moving picture until input stops.
+function interacting() {
+  moving = true;
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => { moving = false; draw(); }, 120);
+}
+
+function buildSidePaths() {
+  sidePaths = [0, 1].map((sd) => {
     const ol = new Path2D(), pn = new Path2D(), pg = new Path2D(), pz = new Path2D();
     B.parts.forEach((p, pi) => {
       if (p.s !== sd) return; const b = partBox[pi];
@@ -306,15 +316,140 @@ function render() {
       else if (b[2] > b[0]) ol.rect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
       for (const q of p.p) { const n = netName[q[1]]; pinPath(q, q[1] === 0 ? pz : n === 'GND' ? pg : pn); }
     });
-    ctx.strokeStyle = '#b9c4be'; ctx.lineWidth = px * 1.2; ctx.stroke(ol);
-    ctx.fillStyle = '#d2a93b'; ctx.fill(pn); ctx.fillStyle = '#62707a'; ctx.fill(pg); ctx.fillStyle = '#3d4440'; ctx.fill(pz);
+    return { ol, pn, pg, pz };
+  });
+}
+
+const staticKey = () => `${loadGen}|${side}|${[...show.lay].sort().join(',')}|${+show.pours}${+show.tracks}${+show.vias}${+show.ghost}`;
+const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${W}x${H}@${DPR}`;
+
+// Static scene in board coordinates. g's transform maps board units to
+// device pixels; px = board units per CSS pixel; viaScale = CSS px per unit.
+function drawStatic(g, px, viaScale) {
+  const o = B.outline;
+  g.beginPath(); for (let i = 0; i < o.length; i += 4) { g.moveTo(o[i], o[i + 1]); g.lineTo(o[i + 2], o[i + 3]); }
+  g.strokeStyle = '#4e6b5c'; g.lineWidth = 2 * px; g.stroke();
+  const lays = [...show.lay].sort((a, b) => (side ? a - b : b - a));
+  if (show.pours) for (const l of lays) { g.globalAlpha = 0.22; g.fillStyle = lcol(l); g.fill(pourPath[l], 'evenodd'); }
+  g.globalAlpha = 1; g.lineCap = 'round';
+  if (show.tracks) for (const l of lays) { g.strokeStyle = lcol(l); g.globalAlpha = 0.75; for (const [w, p] of trkPath[l]) { g.lineWidth = Math.max(w, px); g.stroke(p); } }
+  g.globalAlpha = 1;
+  // Vias below ~half a pixel are invisible noise; skip them.
+  if (show.vias && viaScale > 0.0012) { g.fillStyle = '#8a9a91'; g.globalAlpha = 0.7; g.fill(viaPath); g.globalAlpha = 1; }
+  for (const pass of [1, 0]) {
+    const sd = pass ? 1 - side : side; if (pass && !show.ghost) continue;
+    const P = sidePaths[sd];
+    g.globalAlpha = pass ? 0.18 : 1;
+    g.strokeStyle = '#b9c4be'; g.lineWidth = px * 1.2; g.stroke(P.ol);
+    g.fillStyle = '#d2a93b'; g.fill(P.pn); g.fillStyle = '#62707a'; g.fill(P.pg); g.fillStyle = '#3d4440'; g.fill(P.pz);
   }
-  ctx.globalAlpha = 1;
+  g.globalAlpha = 1;
+}
+
+// Bitmap of the whole static scene for the current side and layer set.
+function getSceneCache() {
+  const key = staticKey();
+  let c = sceneCache.get(key);
+  if (c) return c;
+  const [bx0, by0, bx1, by1] = sceneBounds();
+  const bw = bx1 - bx0, bh = by1 - by0, scale = cacheScale();
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(bw * scale); canvas.height = Math.ceil(bh * scale);
+  const g = canvas.getContext('2d');
+  // Row 0 = lowest Y, so the bitmap is upright once drawn through setT()'s Y flip.
+  g.setTransform(scale, 0, 0, scale, -bx0 * scale, -by0 * scale);
+  drawStatic(g, DPR / scale, scale / DPR);
+  // Half-size copies (mipmaps) so zoomed-out frames don't downscale a huge bitmap.
+  const levels = [{ canvas, c: scale }];
+  while (Math.max(levels.at(-1).canvas.width, levels.at(-1).canvas.height) > 1024) {
+    const prev = levels.at(-1), m = document.createElement('canvas');
+    m.width = Math.ceil(prev.canvas.width / 2); m.height = Math.ceil(prev.canvas.height / 2);
+    const mg = m.getContext('2d'); mg.imageSmoothingQuality = 'high';
+    mg.drawImage(prev.canvas, 0, 0, m.width, m.height);
+    levels.push({ canvas: m, c: prev.c * (m.width / prev.canvas.width) });
+  }
+  c = { levels, x0: bx0, y0: by0 };
+  if (sceneCache.size >= 2) sceneCache.delete(sceneCache.keys().next().value);
+  sceneCache.set(key, c);
+  return c;
+}
+
+let sceneBoundsCache = null;
+function sceneBounds() {
+  if (sceneBoundsCache && sceneBoundsCache.gen === loadGen) return sceneBoundsCache.b;
+  let [x0, y0, x1, y1] = boardBounds();
+  for (const b of partBox) if (b[2] > b[0]) { x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); x1 = Math.max(x1, b[2]); y1 = Math.max(y1, b[3]); }
+  const m = 0.01 * Math.max(x1 - x0, y1 - y0);
+  const b = [x0 - m, y0 - m, x1 + m, y1 + m];
+  sceneBoundsCache = { gen: loadGen, b };
+  return b;
+}
+
+// Pixels per board unit the scene bitmap gets (bounded by size and area).
+function cacheScale() {
+  const [x0, y0, x1, y1] = sceneBounds(), bw = x1 - x0, bh = y1 - y0;
+  return Math.min(CACHE_MAX_DIM / bw, CACHE_MAX_DIM / bh, Math.sqrt(CACHE_MAX_AREA / (bw * bh)));
+}
+// The bitmap is good enough while it has about as many pixels per board
+// unit as the screen (slight upscaling is not noticeable).
+const cacheUsable = () => view.s * DPR <= cacheScale() * 1.15;
+
+function clearCanvas() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#070a08'; ctx.fillRect(0, 0, cv.width, cv.height); }
+
+// Draw the last full frame moved/scaled to the current view.
+function drawSnapshot() {
+  const k = view.s / snap.s, m = M();
+  const tx = (W / 2) * (1 - k) + view.s * m * (snap.cx - view.cx);
+  const ty = (H / 2) * (1 - k) - view.s * (snap.cy - view.cy);
+  clearCanvas();
+  ctx.setTransform(k, 0, 0, k, tx * DPR, ty * DPR);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'low';
+  ctx.drawImage(snap.canvas, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+function takeSnapshot(key) {
+  if (!snap || snap.canvas.width !== cv.width || snap.canvas.height !== cv.height) {
+    const c = snap?.canvas || document.createElement('canvas');
+    c.width = cv.width; c.height = cv.height;
+    snap = { canvas: c };
+  }
+  const g = snap.canvas.getContext('2d');
+  g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(cv, 0, 0);
+  Object.assign(snap, { s: view.s, cx: view.cx, cy: view.cy, key });
+}
+
+function render() {
+  raf = 0;
+  if (!B) { clearCanvas(); return; }
+  const key = sceneKey();
+  const same = snap && snap.key === key;
+
+  // Nothing but the overlay changed (e.g. measure hover): reuse the last frame.
+  if (same && snap.s === view.s && snap.cx === view.cx && snap.cy === view.cy) {
+    clearCanvas(); ctx.drawImage(snap.canvas, 0, 0); drawMeasure(); return;
+  }
+  // Mid-gesture and a full frame would be expensive: move the picture.
+  if (moving && same && !cacheUsable()) { drawSnapshot(); drawMeasure(); return; }
+
+  clearCanvas();
+  setT();
+  const px = 1 / view.s;
+  if (cacheUsable()) {
+    const c = getSceneCache(), need = view.s * DPR;
+    // Smallest level that still has about as many pixels as the screen.
+    let lv = c.levels[0];
+    for (let i = c.levels.length - 1; i >= 0; i--) if (c.levels[i].c * 1.15 >= need) { lv = c.levels[i]; break; }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = moving ? 'low' : 'high';
+    ctx.drawImage(lv.canvas, c.x0, c.y0, lv.canvas.width / lv.c, lv.canvas.height / lv.c);
+  } else {
+    drawStatic(ctx, px, view.s);
+  }
   // selected net
   if (sel.net) {
     const n = sel.net;
     if (!netGeom || netGeom.n !== n) netGeom = buildNetGeom(n);
-    ctx.strokeStyle = '#14c8e6';
+    ctx.strokeStyle = '#14c8e6'; ctx.lineCap = 'round';
     for (let l = 0; l < B.layers.length; l++) {
       ctx.globalAlpha = show.lay.has(l) ? 1 : 0.55;
       for (const [w, p] of netGeom.tracks[l]) { ctx.lineWidth = Math.max(w, 1.5 * px); ctx.stroke(p); }
@@ -322,15 +457,21 @@ function render() {
     ctx.fillStyle = '#14c8e6'; ctx.globalAlpha = 0.35;
     for (const p of netGeom.pours) if (p) ctx.fill(p, 'evenodd');
     ctx.globalAlpha = 1; ctx.fillStyle = '#7ff0ff'; ctx.fill(netGeom.vias);
-    const here = new Path2D(), there = new Path2D();
-    for (const [pi, qi] of netPins[n]) { const p = B.parts[pi], q = p.p[qi]; pinPath(q, p.s === side || q[6][1] === 't' ? here : there); }
+    if (!netGeom.pins || netGeom.side !== side) {
+      const here = new Path2D(), there = new Path2D();
+      for (const [pi, qi] of netPins[n]) { const p = B.parts[pi], q = p.p[qi]; pinPath(q, p.s === side || q[6][1] === 't' ? here : there); }
+      netGeom.pins = { here, there }; netGeom.side = side;
+    }
+    const { here, there } = netGeom.pins;
     ctx.fillStyle = '#14c8e6'; ctx.fill(here); ctx.globalAlpha = 0.6; ctx.fill(there); ctx.globalAlpha = 1;
     ctx.strokeStyle = '#e8fbff'; ctx.lineWidth = 1.5 * px; ctx.stroke(here);
   }
   if (sel.part >= 0) { const b = partBox[sel.part], m = 8 * px; ctx.strokeStyle = '#ff4f8f'; ctx.lineWidth = 2 * px; ctx.strokeRect(b[0] - m, b[1] - m, b[2] - b[0] + 2 * m, b[3] - b[1] + 2 * m); }
   labels();
+  takeSnapshot(key);
   drawMeasure();
-  $('legend').textContent = `${side ? 'Bottom (mirrored)' : 'Top'} · ${[...show.lay].map((l) => B.layers[l]).join(', ') || 'no copper layers'}`;
+  const legend = `${side ? 'Bottom (mirrored)' : 'Top'} · ${[...show.lay].map((l) => B.layers[l]).join(', ') || 'no copper layers'}`;
+  if ($('legend').textContent !== legend) $('legend').textContent = legend;
 }
 function labels() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -468,8 +609,8 @@ stage.addEventListener('pointermove', (e) => {
   if (!B) return;
   const [x, y] = toBrd(e.offsetX, e.offsetY); $('coord').textContent = `${mmOf(x).toFixed(2)}, ${mmOf(y).toFixed(2)} mm`;
   if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.offsetX, e.offsetY]);
-  if (drag && pts.size === 2 && drag.pd) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); view.s = (drag.ps * d) / drag.pd; const [mx, my] = toBrd((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); view.cx += drag.mid[0] - mx; view.cy += drag.mid[1] - my; moved = true; draw(); return; }
-  if (drag && pts.size === 1) { const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) moved = true; if (moved) { view.cx = drag.cx - dx / (view.s * M()); view.cy = drag.cy + dy / view.s; draw(); } return; }
+  if (drag && pts.size === 2 && drag.pd) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); view.s = (drag.ps * d) / drag.pd; const [mx, my] = toBrd((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); view.cx += drag.mid[0] - mx; view.cy += drag.mid[1] - my; moved = true; interacting(); draw(); return; }
+  if (drag && pts.size === 1) { const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) moved = true; if (moved) { view.cx = drag.cx - dx / (view.s * M()); view.cy = drag.cy + dy / view.s; interacting(); draw(); } return; }
   if (measure.on && measure.a && !measure.b) { measure.hover = snapPoint(e.offsetX, e.offsetY); draw(); }
   const it = hit(e.offsetX, e.offsetY), tip = $('tip');
   if (!it) { tip.style.display = 'none'; return; }
@@ -501,7 +642,7 @@ stage.addEventListener('wheel', (e) => {
   if (!B) return;
   e.preventDefault(); const [bx, by] = toBrd(e.offsetX, e.offsetY);
   view.s *= Math.exp(-e.deltaY * 0.0015); view.s = Math.min(Math.max(view.s, 1e-5), 0.6);
-  const [ax, ay] = toBrd(e.offsetX, e.offsetY); view.cx += bx - ax; view.cy += by - ay; draw();
+  const [ax, ay] = toBrd(e.offsetX, e.offsetY); view.cx += bx - ax; view.cy += by - ay; interacting(); draw();
 }, { passive: false });
 
 // ------------------------------------------------------------ search
