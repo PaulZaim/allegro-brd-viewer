@@ -15,7 +15,7 @@ The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to We
 | | |
 |---|---|
 | Pan / zoom | drag · mouse wheel · pinch · the + / − / fit buttons at the bottom right |
-| Select | click a pin, via or trace for its net (all layers); click a part body for its pin/net table |
+| Select | click a pin, via or trace for its net (all layers); click a part body for its pin/net table. Click the part or net name at the top of the right panel to jump to it on the board, switching sides if needed |
 | Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` open · `Esc` clear |
 | Theme | ☀/☾ button at the top right; follows the system setting until you pick one |
 | Layers menu | pours, traces, vias, ghost of the other side, per copper layer |

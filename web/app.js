@@ -472,10 +472,10 @@ function render() {
 
   // Nothing but the overlay changed (e.g. measure hover): reuse the last frame.
   if (same && snap.s === view.s && snap.cx === view.cx && snap.cy === view.cy) {
-    clearCanvas(); ctx.drawImage(snap.canvas, 0, 0); drawMeasure(); return;
+    clearCanvas(); ctx.drawImage(snap.canvas, 0, 0); drawMeasure(); drawPulse(); return;
   }
   // Mid-gesture and a full frame would be expensive: move the picture.
-  if (moving && same && !cacheUsable()) { drawSnapshot(); drawMeasure(); return; }
+  if (moving && same && !cacheUsable()) { drawSnapshot(); drawMeasure(); drawPulse(); return; }
 
   clearCanvas();
   setT();
@@ -515,6 +515,7 @@ function render() {
   labels();
   takeSnapshot(key);
   drawMeasure();
+  drawPulse();
   const legend = `${side ? 'Bottom (mirrored)' : 'Top'} · ${[...show.lay].map((l) => B.layers[l]).join(', ') || 'no copper layers'}`;
   if ($('legend').textContent !== legend) $('legend').textContent = legend;
 }
@@ -605,13 +606,33 @@ function selectNet(n, focus) {
   }
   draw();
 }
-function selectPart(pi, focus) { sel.part = pi; sel.net = 0; showPart(pi); if (focus) { if (B.parts[pi].s !== side) setSide(B.parts[pi].s); zoomTo(partBox[pi], 5); } draw(); }
+function selectPart(pi, focus) {
+  sel.part = pi; sel.net = 0; showPart(pi);
+  if (focus) { if (B.parts[pi].s !== side) setSide(B.parts[pi].s); zoomTo(partBox[pi], 5); pulseAt(partBox[pi]); }
+  draw();
+}
+
+// Brief ring that closes in on a part after jumping to it.
+let pulse = null;
+function pulseAt(box) { pulse = { box, t0: performance.now() }; draw(); }
+function drawPulse() {
+  if (!pulse) return;
+  const t = (performance.now() - pulse.t0) / 700;
+  if (t >= 1) { pulse = null; return; }
+  const b = pulse.box, [x0, y0] = toScr(b[0], b[1]), [x1, y1] = toScr(b[2], b[3]);
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, r0 = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / 2 + 6;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.strokeStyle = '#ff4f8f'; ctx.lineWidth = 3; ctx.globalAlpha = 1 - t;
+  ctx.beginPath(); ctx.arc(cx, cy, r0 + 120 * (1 - t) ** 2, 0, 6.2832); ctx.stroke();
+  ctx.globalAlpha = 1;
+  draw();
+}
 const nl = (n) => (n ? `<a data-net="${n}" class="${netName[n] === 'GND' ? 'gnd' : ''}">${esc(netName[n])}</a>${notes[netName[n]] ? ' <span class="note-flag" title="Has a note">●</span>' : ''}` : '<span class="gnd">—</span>');
 
 function showPart(pi) {
   const p = B.parts[pi];
   const sorted = p.p.map((q, i) => i).sort((a, b) => String(p.p[a][0]).localeCompare(String(p.p[b][0]), undefined, { numeric: true }));
-  $('info').innerHTML = `<h2>${esc(p.r)}</h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span></div>
+  $('info').innerHTML = `<h2><a class="locate" data-part="${pi}" title="Show ${esc(p.r)} on the board">${esc(p.r)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span></div>
   <table>${sorted.map((i) => { const q = p.p[i]; return `<tr><td>${esc(q[0] || '·')}</td><td>${nl(q[1])}</td></tr>`; }).join('')}</table>`;
 }
 function showNet(n) {
@@ -621,7 +642,7 @@ function showNet(n) {
   let tl = 0; const lay = new Set();
   for (let l = 0; l < B.layers.length; l++) { const T = B.tracks[l] || []; for (let i = 0; i < T.length; i += 6) if (T[i + 5] === n) { tl += Math.hypot(T[i + 2] - T[i], T[i + 3] - T[i + 1]); lay.add(B.layers[l]); } }
   const name = netName[n], note = notes[name]?.text || '';
-  $('info').innerHTML = `<h2>${esc(name)}</h2><div class="sub">${L.length} pins · ${vias} vias · ${mmOf(tl).toFixed(1)} mm of trace${lay.size ? ' on ' + esc([...lay].join(', ')) : ''}</div>
+  $('info').innerHTML = `<h2><a class="locate" data-net="${n}" title="Show this net on the board">${esc(name)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${L.length} pins · ${vias} vias · ${mmOf(tl).toFixed(1)} mm of trace${lay.size ? ' on ' + esc([...lay].join(', ')) : ''}</div>
   <label class="sub" for="noteText">Notes (diode mode, voltage, resistance…) — kept in this browser only</label>
   <textarea id="noteText" data-net="${esc(name)}" placeholder="e.g. 0.452 V diode · 3.3 V in S0 · 0 V in S5">${esc(note)}</textarea>
   <p class="sub">Cyan pins are on this side; dimmer cyan are on the other side.</p>
