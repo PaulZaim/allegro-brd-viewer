@@ -72,7 +72,7 @@ function renderSession() {
   const row = (e) => {
     const active = e === activeBrd || e === activePdf;
     return `<div class="${active ? 'on' : ''}"><button data-sess="${esc(e.id)}|${e.kind}" title="${active ? 'Currently open' : 'Switch to this file'}">` +
-      `<span class="kind">${e.kind === 'brd' ? 'Board' : 'Schematic'}</span>${esc(e.name)}</button>` +
+      `<span class="kind">${e.kind === 'brd' ? 'Board' : 'Schematic'}</span>${esc(e.name)}${e.kind === 'brd' && e.pdfId ? ` <span class="pair">+ ${esc((session.find((x) => x.id === e.pdfId) || { name: 'schematic' }).name)}</span>` : ''}</button>` +
       (active ? '<span class="cur">open</span>' : `<button class="x" data-sessclose="${esc(e.id)}|${e.kind}" aria-label="Close ${esc(e.name)}" title="Close">✕</button>`) + '</div>';
   };
   el.innerHTML = `<div class="h">Open in this tab</div>` + session.map(row).join('');
@@ -148,7 +148,9 @@ function openFile(file) {
           if (pendingPair) { ent.pdfId = pendingPair; pendingPair = null; }
           session.push(ent); activeBrd = ent;
           loadBoard(m.json, m.bufs, file.name);
-          if (remember()) saveRecent(file).catch(() => {});
+          // Opened on its own: show just this board, not the previous one's schematic.
+          if (!ent.pdfId && S.loaded && viewMode !== 'board') setView('board');
+          if (remember()) saveRecent(file, { pdf: ent.pdfId }).catch(() => {});
         } catch (err) {
           fail(err.message || String(err));
         }
@@ -915,25 +917,71 @@ async function tx(mode, fn) {
 }
 const req = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 async function listRecent() { if (!('indexedDB' in self)) return []; const all = await tx('readonly', (st) => req(st.getAll())); return (all || []).sort((a, b) => b.opened - a.opened); }
-async function saveRecent(file) {
-  const id = `${file.name}|${file.size}|${file.lastModified}`;
-  await tx('readwrite', (st) => st.put({ id, name: file.name, size: file.size, opened: Date.now(), blob: file }));
-  const all = await listRecent();
-  for (const r of all.slice(5)) await tx('readwrite', (st) => st.delete(r.id));
+// Each record is one file. A board record may name its schematic (pdf: id);
+// the list shows such a pair as one entry and opens both files together.
+const RECENT_GROUPS = 6;
+async function saveRecent(file, { pdf } = {}) {
+  const id = fileId(file);
+  const old = await tx('readonly', (st) => req(st.get(id))).catch(() => null);
+  const rec = { id, name: file.name, size: file.size, opened: Date.now(), blob: file, kind: isPdf(file) ? 'pdf' : 'brd' };
+  // Keep an existing pairing unless a new one is given.
+  if (rec.kind === 'brd') rec.pdf = pdf || old?.pdf || null;
+  await tx('readwrite', (st) => st.put(rec));
+  await pruneRecent();
   renderRecent();
+}
+async function pairRecent(brdId, pdfId) {
+  const b = await tx('readonly', (st) => req(st.get(brdId))).catch(() => null);
+  if (!b || b.pdf === pdfId) return;
+  b.pdf = pdfId; b.opened = Date.now();
+  await tx('readwrite', (st) => st.put(b));
+  renderRecent();
+}
+// Board + its schematic count as one entry; schematics not paired with any
+// listed board stand alone. Newest first.
+function recentGroups(all) {
+  const byId = new Map(all.map((r) => [r.id, r]));
+  const used = new Set(), groups = [];
+  for (const r of all) if ((r.kind || 'brd') === 'brd') {
+    const pdf = r.pdf && byId.get(r.pdf);
+    if (pdf) used.add(pdf.id);
+    groups.push({ brd: r, pdf: pdf || null, opened: Math.max(r.opened, pdf?.opened || 0) });
+  }
+  for (const r of all) if (r.kind === 'pdf' && !used.has(r.id)) groups.push({ brd: null, pdf: r, opened: r.opened });
+  return groups.sort((a, b) => b.opened - a.opened);
+}
+async function pruneRecent() {
+  const groups = recentGroups(await listRecent());
+  const keep = new Set();
+  for (const g of groups.slice(0, RECENT_GROUPS)) { if (g.brd) keep.add(g.brd.id); if (g.pdf) keep.add(g.pdf.id); }
+  for (const g of groups.slice(RECENT_GROUPS)) for (const r of [g.brd, g.pdf]) if (r && !keep.has(r.id)) await tx('readwrite', (st) => st.delete(r.id));
 }
 async function renderRecent() {
   const el = $('recent');
   if (!remember()) { el.innerHTML = ''; return; }
-  const all = await listRecent().catch(() => []);
-  el.innerHTML = all.length ? all.map((r) => `<div><button data-open="${esc(r.id)}" title="Open ${esc(r.name)}">${esc(r.name)} <span class="x">${(r.size / 1048576).toFixed(0)} MB</span></button><button class="x" data-del="${esc(r.id)}" aria-label="Forget ${esc(r.name)}">✕</button></div>`).join('') : '';
+  const groups = recentGroups(await listRecent().catch(() => []));
+  const mb = (n) => `${(n / 1048576).toFixed(0)} MB`;
+  el.innerHTML = groups.map((g) => {
+    const ids = [g.brd?.id, g.pdf?.id].filter(Boolean).map(esc).join('\n');
+    const label = g.brd && g.pdf
+      ? `${esc(g.brd.name)} <span class="x">+ ${esc(g.pdf.name)} · ${mb(g.brd.size + g.pdf.size)}</span>`
+      : `${esc((g.brd || g.pdf).name)} <span class="x">${mb((g.brd || g.pdf).size)}</span>`;
+    const title = g.brd && g.pdf ? `Open ${esc(g.brd.name)} with its schematic` : `Open ${esc((g.brd || g.pdf).name)}`;
+    return `<div><button data-open="${ids}" title="${title}">${label}</button><button class="x" data-del="${ids}" aria-label="Forget">✕</button></div>`;
+  }).join('');
 }
 $('recent').addEventListener('click', async (e) => {
   const o = e.target.closest('[data-open]'), d = e.target.closest('[data-del]');
-  if (d) { await tx('readwrite', (st) => st.delete(d.dataset.del)); renderRecent(); }
-  else if (o) {
-    const r = await tx('readonly', (st) => req(st.get(o.dataset.open)));
-    if (r) openAny([new File([r.blob], r.name, { lastModified: Number(r.id.split('|')[2]) || Date.now() })]);
+  if (d) {
+    for (const id of d.dataset.del.split('\n')) await tx('readwrite', (st) => st.delete(id));
+    renderRecent();
+  } else if (o) {
+    const files = [];
+    for (const id of o.dataset.open.split('\n')) {
+      const r = await tx('readonly', (st) => req(st.get(id)));
+      if (r) files.push(new File([r.blob], r.name, { lastModified: Number(r.id.split('|').at(-1)) || Date.now() }));
+    }
+    if (files.length) openAny(files);
   }
 });
 $('remember').checked = remember();
@@ -1002,7 +1050,10 @@ async function openSchematic(file) {
   if (viewMode === 'board') setView(B || worker ? 'split' : 'schem');
   try {
     await S.open(file);
-    if (remember()) saveRecent(file).catch(() => {});
+    if (remember()) {
+      await saveRecent(file).catch(() => {});
+      if (activeBrd?.pdfId === id) pairRecent(activeBrd.id, id).catch(() => {});
+    }
   } catch (err) {
     S.setMessage('');
     toast(`Could not open the schematic: ${err.message || err}`);

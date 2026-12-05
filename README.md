@@ -33,7 +33,9 @@ This needs a schematic with real text (most vendor PDFs); a scanned image has no
 
 **Net notes.** Select a net and type a diode-mode reading, a voltage, or anything else. Notes are saved in this browser (localStorage) and keyed to the board's content, so a renamed copy of the file keeps its notes. **Export notes** and **Import notes** move them between machines as JSON.
 
-**Recent files** are off by default. Tick *Keep recent files on this device* to keep the last five boards in this browser's IndexedDB. Unticking it deletes them.
+**Recent files** are off by default. Tick *Keep recent files on this device* to keep the last six boards in this browser's IndexedDB. A board opened with its schematic (together, or by adding the PDF while the board is shown) is kept as a pair: one entry that reopens both. Unticking it deletes them all.
+
+Opening a board on its own shows just that board; the previous board's schematic stays available in the Open… menu but is not shown next to it.
 
 ### Supported files
 
