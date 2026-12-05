@@ -1095,12 +1095,19 @@ $('vSchem').onclick = () => setView('schem');
 
 // Selection changed: mark it in the schematic and, if the schematic is
 // visible, bring an occurrence into view (unless the click came from there).
-function syncSchem(follow) {
+async function syncSchem(follow) {
   if (!S.loaded) return;
   const words = selWords();
   const color = sel.part >= 0 ? '#ff4f8f' : '#14c8e6';
+  const label = sel.part >= 0 ? B.parts[sel.part].r : sel.net ? netName[sel.net] : '';
   S.setMarks(words.map((word) => ({ word, color })));
-  if (words.length && follow && viewMode !== 'board') S.focus(words, { color });
+  // The selection also goes into the schematic's find box, so its arrows /
+  // Enter step through every place it appears.
+  S.setFind(label, words);
+  if (words.length && follow && viewMode !== 'board') {
+    const at = await S.focus(words, { color });
+    if (at) S.setFind(label, words, at);
+  }
 }
 
 function showInSchem(word, page) {

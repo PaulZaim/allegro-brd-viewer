@@ -201,7 +201,11 @@ export function createSchematic(root, hooks) {
       if (stroke) { octx.strokeStyle = stroke; octx.lineWidth = 1.5; octx.strokeRect(x - pad, y - pad, ww + 2 * pad, hh + 2 * pad); }
     };
     for (const m of marks) for (const [p, k] of index.get(m.word) || []) if (p === cur) box(P.words[k], m.color + '55', m.color);
-    for (let i = 0; i < hits.length; i++) { const [p, k] = hits[i]; if (p === cur) box(P.words[k], i === hitAt ? '#ffd34f88' : '#ffd34f44', i === hitAt ? '#c99700' : null); }
+    for (let i = 0; i < hits.length; i++) {
+      const [p, k] = hits[i];
+      if (p !== cur || (hits.fromSel && i !== hitAt)) continue;
+      box(P.words[k], i === hitAt ? '#ffd34f88' : '#ffd34f44', i === hitAt ? '#c99700' : null, i === hitAt ? 4 : 2);
+    }
     if (hover) box(hover, null, '#14c8e6', 3);
     if (pulse) {
       const t = (performance.now() - pulse.t0) / 700;
@@ -255,7 +259,7 @@ export function createSchematic(root, hooks) {
     }
     if (doPulse) pulse = { page: p, w, color, t0: performance.now() };
     scheduleRender(0);
-    return true;
+    return target;
   }
 
   function setMarks(m) { marks = m.filter((x) => x.word); drawOverlay(); }
@@ -278,7 +282,7 @@ export function createSchematic(root, hooks) {
   function find(q, step = 1) {
     q = q.trim().toUpperCase();
     if (!q) { hits = []; hitAt = -1; findN.textContent = ''; drawOverlay(); return; }
-    if (!hits.q || hits.q !== q) {
+    if (!hits.q || hits.q !== q) {   // a typed search: every word containing q
       hits = [];
       for (let p = 1; p < pages.length; p++) (pages[p].words || []).forEach((w, k) => { if (w.t.toUpperCase().includes(q)) hits.push([p, k]); });
       hits.q = q; hitAt = -1;
@@ -300,6 +304,24 @@ export function createSchematic(root, hooks) {
     else if (e.key === 'Escape') { findIn.value = ''; find(''); findIn.blur(); }
   });
   findIn.addEventListener('input', () => { hits = []; hitAt = -1; findN.textContent = ''; drawOverlay(); });
+  $('.sfprev').onclick = () => find(findIn.value, -1);
+  $('.sfnext').onclick = () => find(findIn.value, 1);
+
+  // Put a board selection into the find box: its exact occurrences (for a
+  // part also its sections, UH2A…), so Enter / the arrows step through them.
+  // `at` is the occurrence on screen, if any. text '' clears it.
+  function setFind(text, words = [], at = null) {
+    if (!text) {
+      if (hits.fromSel) { findIn.value = ''; hits = []; hitAt = -1; findN.textContent = ''; drawOverlay(); }
+      return;
+    }
+    findIn.value = text;
+    hits = occurrences(words);
+    hits.q = text.trim().toUpperCase(); hits.fromSel = true;
+    hitAt = at ? hits.findIndex(([p, k]) => p === at[0] && k === at[1]) : -1;
+    findN.textContent = hits.length ? `${hitAt >= 0 ? hitAt + 1 : '–'}/${hits.length}` : '0';
+    drawOverlay();
+  }
 
   // ------------------------------------------------------------ input
 
@@ -411,7 +433,7 @@ export function createSchematic(root, hooks) {
   $('.sfit').onclick = () => { fitPage(); scheduleRender(0); };
 
   return {
-    open, close, relayout, pagesFor, focus, setMarks,
+    open, close, relayout, pagesFor, focus, setMarks, setFind,
     get loaded() { return !!doc; },
     get indexed() { return pages.length > 1 && pages.every((p, i) => i === 0 || p.words); },
     get page() { return cur; },
