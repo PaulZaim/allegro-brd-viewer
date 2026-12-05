@@ -8,7 +8,7 @@ The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to We
 
 ## Using it
 
-1. Open the site (for example `https://<you>.github.io/brd-viewer/`).
+1. Open the site (for example `https://paulzaim.github.io/allegro-brd-viewer/`).
 2. Click **Open .brd** or drop a file anywhere on the page. An 80 MB, 1.8 M-object board opens in about a second.
 3. Navigate:
 
