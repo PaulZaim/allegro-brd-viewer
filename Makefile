@@ -14,6 +14,10 @@ HEADERS  := $(wildcard shim/*.h shim/*/*.h src/*.h $(KICAD)/*.h $(KICAD)/convert
 
 CXX      ?= g++
 EMXX     ?= em++
+# emsdk_env.sh puts the emsdk folder, which holds a "node" directory, on PATH.
+# GNU make 4.3 then fails with "node: Permission denied", so resolve node
+# through the shell (which skips directories) or use emsdk's own node.
+NODE     ?= $(or $(EMSDK_NODE),$(shell command -v node))
 
 WASM_FLAGS := -std=c++20 -O3 -fwasm-exceptions $(INCLUDES)
 WASM_LINK  := -fwasm-exceptions \
@@ -36,7 +40,7 @@ site: wasm
 	rm -rf dist && mkdir -p dist
 	cp -r web/. dist/
 	cp build/web/brdparse.mjs build/web/brdparse.wasm dist/
-	node scripts/stamp-sw.mjs dist
+	$(NODE) scripts/stamp-sw.mjs dist
 
 build/native/brd2json: $(PARSER) $(EXPORT) src/brd_cli.cpp $(HEADERS) Makefile
 	@mkdir -p build/native
@@ -45,7 +49,7 @@ build/native/brd2json: $(PARSER) $(EXPORT) src/brd_cli.cpp $(HEADERS) Makefile
 native: build/native/brd2json
 
 test: wasm
-	node test/sanity.mjs $(BRD)
+	$(NODE) test/sanity.mjs $(BRD)
 
 serve: site
 	cd dist && python3 -m http.server 8000
