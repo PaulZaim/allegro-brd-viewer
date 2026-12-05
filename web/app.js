@@ -5,6 +5,8 @@
 // is sent anywhere; recent files and net notes are kept in this browser only
 // when the user asks for it.
 
+import { createSchematic } from './schematic.js';
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => n.toLocaleString('en-US');
@@ -28,6 +30,7 @@ let B = null, F = null, side = 0, sel = { net: 0, part: -1 }, view = { s: 1, cx:
 let show = { pours: true, tracks: true, vias: true, ghost: true, lay: new Set([0]) };
 let netPins = [], trkPath = [], pourPath = [], viaPath = null, partBox = [], grid = new Map(), netName = [];
 let netGeom = null;            // cached geometry of the selected net
+let refIdx = new Map(), netIdx = new Map();   // refdes -> part, net name -> net
 let boardId = '', boardTitle = '', notes = {};
 let measure = { on: false, a: null, b: null };
 let parseSecs = '';
@@ -93,7 +96,15 @@ function fail(msg) {
   $('err').textContent = `Could not open the file: ${msg}`;
 }
 
-$('file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
+const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+// A board, a schematic PDF, or both at once.
+function openAny(files) {
+  files = [...files];
+  const pdf = files.find(isPdf), brd = files.find((f) => !isPdf(f));
+  if (brd) openFile(brd);
+  if (pdf) openSchematic(pdf);
+}
+$('file').addEventListener('change', (e) => { openAny(e.target.files); e.target.value = ''; });
 $('openBtn').addEventListener('click', () => $('file').click());
 
 // Drag and drop anywhere on the page.
@@ -105,8 +116,7 @@ addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; if (--dragDepth
 addEventListener('drop', (e) => {
   if (!hasFiles(e)) return;
   e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
-  const f = e.dataTransfer.files[0];
-  if (f) openFile(f);
+  if (e.dataTransfer.files.length) openAny(e.dataTransfer.files);
 });
 
 // ------------------------------------------------------------ board model
@@ -148,9 +158,12 @@ function loadBoard(json, bufs, fileName) {
   document.body.classList.add('loaded');
   setBusy(false);
   $('drop').style.display = 'none';
+  schemMatch = null;
+  if (viewMode === 'schem') setView('split');
   resize();
   fit();
   showHome();
+  syncSchem(false);
 }
 
 function showHome() {
@@ -161,7 +174,7 @@ function showHome() {
 function boardSummary() {
   const s = B.stats;
   return `<p><b>${esc(boardTitle)}</b><br>Allegro ${esc(B.allegro || '?')} · ${fmt(s.parts)} parts · ${fmt(s.pins)} pins · ${fmt(s.nets - 1)} nets · ${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` +
-    `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` + notesSummary();
+    `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` + schemSummary() + notesSummary();
 }
 
 function addGrid(x0, y0, x1, y1, item) {
@@ -178,6 +191,8 @@ function addGrid(x0, y0, x1, y1, item) {
 function build() {
   grid = new Map(); partBox = []; trkPath = [];
   netName = B.nets; netPins = B.nets.map(() => []);
+  refIdx = new Map(); B.parts.forEach((p, i) => { if (p.r && !refIdx.has(p.r)) refIdx.set(p.r, i); });
+  netIdx = new Map(); B.nets.forEach((n, i) => { if (i && n && !/^UNNAMED_/.test(n)) netIdx.set(n, i); });
   B.parts.forEach((p, pi) => {
     let x0 = 1e12, y0 = 1e12, x1 = -1e12, y1 = -1e12;
     const ext = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
@@ -466,6 +481,7 @@ function takeSnapshot(key) {
 
 function render() {
   raf = 0;
+  if (!W || !H || !cv.width || !cv.height) return;   // board pane hidden
   if (!B) { clearCanvas(); return; }
   const key = sceneKey();
   const same = snap && snap.key === key;
@@ -590,11 +606,12 @@ function clearSel() {
   const had = sel.net || sel.part >= 0;
   sel = { net: 0, part: -1 };
   if (had) showHome();
+  syncSchem(false);
   draw();
 }
 
-function selectNet(n, focus) {
-  sel.net = n; sel.part = -1; showNet(n);
+function selectNet(n, focus, from) {
+  sel.net = n; sel.part = -1; showNet(n); syncSchem(from !== 'schem');
   if (focus) {
     const L = netPins[n];
     if (L.length) {
@@ -606,8 +623,8 @@ function selectNet(n, focus) {
   }
   draw();
 }
-function selectPart(pi, focus) {
-  sel.part = pi; sel.net = 0; showPart(pi);
+function selectPart(pi, focus, from) {
+  sel.part = pi; sel.net = 0; showPart(pi); syncSchem(from !== 'schem');
   if (focus) { if (B.parts[pi].s !== side) setSide(B.parts[pi].s); zoomTo(partBox[pi], 5); pulseAt(partBox[pi]); }
   draw();
 }
@@ -632,7 +649,7 @@ const nl = (n) => (n ? `<a data-net="${n}" class="${netName[n] === 'GND' ? 'gnd'
 function showPart(pi) {
   const p = B.parts[pi];
   const sorted = p.p.map((q, i) => i).sort((a, b) => String(p.p[a][0]).localeCompare(String(p.p[b][0]), undefined, { numeric: true }));
-  $('info').innerHTML = `<h2><a class="locate" data-part="${pi}" title="Show ${esc(p.r)} on the board">${esc(p.r)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span></div>
+  $('info').innerHTML = `<h2><a class="locate" data-part="${pi}" title="Show ${esc(p.r)} on the board">${esc(p.r)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span>${schemRow(p.r)}</div>
   <table>${sorted.map((i) => { const q = p.p[i]; return `<tr><td>${esc(q[0] || '·')}</td><td>${nl(q[1])}</td></tr>`; }).join('')}</table>`;
 }
 function showNet(n) {
@@ -643,6 +660,7 @@ function showNet(n) {
   for (let l = 0; l < B.layers.length; l++) { const T = B.tracks[l] || []; for (let i = 0; i < T.length; i += 6) if (T[i + 5] === n) { tl += Math.hypot(T[i + 2] - T[i], T[i + 3] - T[i + 1]); lay.add(B.layers[l]); } }
   const name = netName[n], note = notes[name]?.text || '';
   $('info').innerHTML = `<h2><a class="locate" data-net="${n}" title="Show this net on the board">${esc(name)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${L.length} pins · ${vias} vias · ${mmOf(tl).toFixed(1)} mm of trace${lay.size ? ' on ' + esc([...lay].join(', ')) : ''}</div>
+  ${schemRow(name) ? `<div class="kv">${schemRow(name)}</div>` : ''}
   <label class="sub" for="noteText">Notes (diode mode, voltage, resistance…) — kept in this browser only</label>
   <textarea id="noteText" data-net="${esc(name)}" placeholder="e.g. 0.452 V diode · 3.3 V in S0 · 0 V in S5">${esc(note)}</textarea>
   <p class="sub">Cyan pins are on this side; dimmer cyan are on the other side.</p>
@@ -650,6 +668,7 @@ function showNet(n) {
 }
 $('info').addEventListener('click', (e) => {
   const a = e.target.closest('a');
+  if (a && a.dataset.sw) { showInSchem(a.dataset.sw, +a.dataset.sp); return; }
   if (a) { if (a.dataset.net) selectNet(+a.dataset.net, true); else if (a.dataset.part) selectPart(+a.dataset.part, true); return; }
   const btn = e.target.closest('button[data-act]');
   if (btn) noteAction(btn.dataset.act);
@@ -747,6 +766,8 @@ document.addEventListener('keydown', (e) => {
   if (e.target === q || tag === 'TEXTAREA' || tag === 'INPUT') return;
   if (e.ctrlKey || e.metaKey || e.altKey) { if ((e.ctrlKey || e.metaKey) && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); $('file').click(); } return; }
   if (e.key === 'o' || e.key === 'O') { $('file').click(); return; }
+  if ((e.key === 's' || e.key === 'S') && S.loaded) { setView({ board: 'split', split: 'schem', schem: 'board' }[viewMode]); return; }
+  if ((e.key === 'PageDown' || e.key === 'PageUp') && S.loaded && viewMode !== 'board') { S.gotoPage(S.page + (e.key === 'PageDown' ? 1 : -1)); e.preventDefault(); return; }
   if (!B) return;
   if (e.key === '/') { e.preventDefault(); q.focus(); }
   else if (e.key === 'f' || e.key === 'F') fit();
@@ -837,7 +858,7 @@ $('recent').addEventListener('click', async (e) => {
   if (d) { await tx('readwrite', (st) => st.delete(d.dataset.del)); renderRecent(); }
   else if (o) {
     const r = await tx('readonly', (st) => req(st.get(o.dataset.open)));
-    if (r) openFile(new File([r.blob], r.name, { lastModified: Number(r.id.split('|')[2]) || Date.now() }));
+    if (r) openAny([new File([r.blob], r.name, { lastModified: Number(r.id.split('|')[2]) || Date.now() })]);
   }
 });
 $('remember').checked = remember();
@@ -850,6 +871,106 @@ $('remember').addEventListener('change', async (e) => {
   renderRecent();
 });
 renderRecent();
+
+// ------------------------------------------------------------ schematic
+
+let viewMode = 'board', schemName = '', schemMatch = null;
+const S = createSchematic($('schem'), {
+  // Which schematic words are clickable: refdes and named nets on the board.
+  link(word) {
+    if (!B) return null;
+    const pi = partOfWord(word);
+    if (pi >= 0) { const p = B.parts[pi]; return { label: `${p.r} · ${p.d || p.f} — click to show on the board` }; }
+    if (netIdx.has(word)) { const n = netIdx.get(word); return { label: `${word} · net, ${netPins[n].length} pins — click to show on the board` }; }
+    return null;
+  },
+  pick(word) {
+    const pi = partOfWord(word);
+    if (pi >= 0) selectPart(pi, viewMode !== 'schem', 'schem');
+    else if (netIdx.has(word)) selectNet(netIdx.get(word), viewMode !== 'schem', 'schem');
+  },
+  status: (t) => S.setMessage(t),
+  indexed() {
+    updateSchemMatch();
+    if (sel.part >= 0) showPart(sel.part); else if (sel.net) showNet(sel.net); else if (B) showHome();
+    syncSchem(true);
+  },
+});
+
+// Schematic words for a part: its refdes plus section names of multi-part
+// symbols (UH2A, UH2B, …). A word that is itself a refdes is never a section.
+function partOfWord(word) {
+  if (refIdx.has(word)) return refIdx.get(word);
+  const m = /^(.*\d)([A-Z])$/.exec(word);
+  return m && refIdx.has(m[1]) && !netIdx.has(word) ? refIdx.get(m[1]) : -1;
+}
+function partWords(ref) {
+  const w = [ref];
+  for (let c = 65; c <= 90; c++) { const v = ref + String.fromCharCode(c); if (S.has(v) && !refIdx.has(v) && !netIdx.has(v)) w.push(v); }
+  return w;
+}
+const selWords = () => (sel.part >= 0 ? partWords(B.parts[sel.part].r) : sel.net ? [netName[sel.net]] : []);
+
+async function openSchematic(file) {
+  schemName = file.name.replace(/\.pdf$/i, ''); schemMatch = null;
+  document.body.classList.add('has-schem');
+  if (viewMode === 'board') setView(B || worker ? 'split' : 'schem');
+  try {
+    await S.open(file);
+    if (remember()) saveRecent(file).catch(() => {});
+  } catch (err) {
+    S.setMessage('');
+    toast(`Could not open the schematic: ${err.message || err}`);
+    if (!S.loaded) { document.body.classList.remove('has-schem'); setView('board'); }
+  }
+}
+
+function setView(m) {
+  viewMode = m;
+  document.body.dataset.view = m;
+  for (const [id, v] of [['vBoard', 'board'], ['vSplit', 'split'], ['vSchem', 'schem']]) $(id).setAttribute('aria-pressed', m === v);
+  requestAnimationFrame(() => { if (m !== 'board') S.relayout(); });
+}
+$('vBoard').onclick = () => setView('board');
+$('vSplit').onclick = () => setView('split');
+$('vSchem').onclick = () => setView('schem');
+
+// Selection changed: mark it in the schematic and, if the schematic is
+// visible, bring an occurrence into view (unless the click came from there).
+function syncSchem(follow) {
+  if (!S.loaded) return;
+  const words = selWords();
+  const color = sel.part >= 0 ? '#ff4f8f' : '#14c8e6';
+  S.setMarks(words.map((word) => ({ word, color })));
+  if (words.length && follow && viewMode !== 'board') S.focus(words, { color });
+}
+
+function showInSchem(word, page) {
+  if (viewMode === 'board') setView('split');
+  const words = sel.part >= 0 && B.parts[sel.part].r === word ? partWords(word) : [word];
+  requestAnimationFrame(() => S.focus(words, { page, color: sel.part >= 0 ? '#ff4f8f' : '#14c8e6' }));
+}
+
+function schemRow(word) {
+  if (!S.loaded || !word) return '';
+  const pages = S.pagesFor(refIdx.has(word) ? partWords(word) : [word]);
+  if (!pages.size) return `<b>Schematic</b><span class="gnd">${S.indexed ? 'not found' : 'indexing…'}</span>`;
+  const chips = [...pages].sort((a, b) => a[0] - b[0]).map(([p, n]) => `<a class="chip" data-sw="${esc(word)}" data-sp="${p}" title="Show on schematic page ${p}">p.${p}${n > 1 ? ` ×${n}` : ''}</a>`).join('');
+  return `<b>Schematic</b><span class="chips">${chips}</span>`;
+}
+
+function updateSchemMatch() {
+  if (!B || !S.indexed) { schemMatch = null; return; }
+  let parts = 0; for (const r of refIdx.keys()) if (S.has(r)) parts++;
+  schemMatch = { parts, total: refIdx.size };
+}
+function schemSummary() {
+  if (!S.loaded) return '';
+  if (!schemMatch) updateSchemMatch();
+  const m = schemMatch;
+  const warn = m && m.total && m.parts / m.total < 0.5 ? ' <b>Few parts match: is this the schematic for this board?</b>' : '';
+  return `<p><b>Schematic:</b> ${esc(schemName)}${m ? ` — ${fmt(m.parts)} of ${fmt(m.total)} parts found in it.${warn} Click a part or net name in the schematic to find it on the board; selecting on the board finds it in the schematic. <kbd>S</kbd> switches views.` : ' — indexing text…'}</p>`;
+}
 
 // ------------------------------------------------------------ misc
 
@@ -872,4 +993,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 
 applyTheme(localStorage.getItem('bv.theme') || systemTheme());
 
-window.__bv = { openFile, get board() { return B; }, selectNet, selectPart };
+window.__bv = { schem: () => S, openFile, get board() { return B; }, selectNet, selectPart };

@@ -3,7 +3,7 @@
 
     pip install playwright && playwright install chromium   # once
     make site
-    python3 test/e2e.py path/to/board.brd [--shots DIR] [--chrome /path/to/chrome]
+    python3 test/e2e.py path/to/board.brd [--pdf schematic.pdf] [--shots DIR] [--chrome /path/to/chrome]
 
 Serves dist/ on 127.0.0.1, opens the board through the file picker, checks
 the parsed stats, that no request left 127.0.0.1, and that the app reloads
@@ -17,6 +17,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('brd')
 ap.add_argument('--dist', default=os.path.join(os.path.dirname(__file__), '..', 'dist'))
 ap.add_argument('--shots')
+ap.add_argument('--pdf', help='schematic PDF for the board: also test board <-> schematic linking')
 ap.add_argument('--chrome')
 ap.add_argument('--port', type=int, default=8123)
 a = ap.parse_args()
@@ -72,6 +73,25 @@ try:
         pg.keyboard.press('b'); pg.wait_for_timeout(300)
         check(pg.get_attribute('#sBot', 'aria-pressed') != before, 'B flips the board side')
         shot(pg, '4-bottom')
+
+        if a.pdf:
+            pg.set_input_files('#file', a.pdf)
+            for _ in range(240):   # the page's CSP forbids eval, so poll instead of wait_for_function
+                if pg.evaluate("__bv.schem().indexed"): break
+                pg.wait_for_timeout(500)
+            check(pg.evaluate("__bv.schem().indexed"), 'schematic opened and its text indexed')
+            # Board -> schematic: pick a part the schematic mentions.
+            ref = pg.evaluate("(() => { const S = __bv.schem(); return __bv.board.parts.map(p => p.r).find(r => /^[A-Z]+[0-9]+$/.test(r) && S.has(r)); })()")
+            pg.evaluate(f"__bv.selectPart(__bv.board.parts.findIndex(p => p.r === {ref!r}), true)"); pg.wait_for_timeout(1200)
+            check(pg.locator('#info a.chip').count() > 0, f'part {ref} lists its schematic pages')
+            check(pg.evaluate(f"!!__bv.schem().wordPos({ref!r})"), f'schematic jumped to a page showing {ref}')
+            shot(pg, '5-schematic')
+            # Schematic -> board: click that refdes in the schematic.
+            pg.evaluate("__bv.selectNet(1, false)"); pg.wait_for_timeout(300)
+            x, y = pg.evaluate(f"__bv.schem().wordPos({ref!r})")
+            r = pg.evaluate("(() => { const b = document.querySelector('.sview').getBoundingClientRect(); return [b.left, b.top]; })()")
+            pg.mouse.click(r[0] + x, r[1] + y); pg.wait_for_timeout(600)
+            check(pg.inner_text('#info h2').startswith(ref), f'clicking {ref} in the schematic selects it on the board')
 
         pg.wait_for_timeout(800)
         check(pg.evaluate('!!navigator.serviceWorker.controller'), 'service worker controls the page')

@@ -17,9 +17,12 @@ async function walk(dir) {
 await walk(dist);
 files.sort();
 
-const list = files.filter((f) => f !== 'sw.js' && !f.endsWith('.txt') && !f.endsWith('.md'));
+// Precache the app itself. pdf.js's fonts, CMaps and decoders (several MB,
+// most never needed) are cached the first time a schematic asks for them.
+const lazy = /^vendor\/pdfjs\/(cmaps|standard_fonts|wasm|iccs)\//;
+const list = files.filter((f) => f !== 'sw.js' && !/\.(txt|md)$/.test(f) && !/(^|\/)LICENSE[^/]*$/.test(f) && !lazy.test(f));
 const h = createHash('sha256');
-for (const f of list) { h.update(f); h.update(await readFile(path.join(dist, f))); }
+for (const f of files.filter((f) => f !== 'sw.js')) { h.update(f); h.update(await readFile(path.join(dist, f))); }
 const version = h.digest('hex').slice(0, 12);
 
 const swPath = path.join(dist, 'sw.js');

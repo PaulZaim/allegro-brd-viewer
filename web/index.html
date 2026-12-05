@@ -123,18 +123,45 @@ body:not(.loaded) .zoomctl{display:none}
 :root[data-theme=light] .drop .err{color:#b0123f}
 :root[data-theme=light] .drop .recent div{border-color:#d9ddd8}
 :root[data-theme=light] .drop .recent button{color:#141a17}
-@media(max-width:760px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 38vh}aside{border-left:0;border-top:1px solid var(--line)}header h1 span{display:none}}
+/* Schematic pane and view modes */
+.needs-schem{display:none!important}
+body.has-schem .needs-schem{display:flex!important}
+#schem{display:none;flex-direction:column;min-height:0;border-left:1px solid var(--line);background:var(--panel)}
+body[data-view=split] main{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 340px}
+body[data-view=split] #schem,body[data-view=schem] #schem{display:flex}
+body[data-view=schem] #stage{display:none}
+body[data-view=schem] #schem{border-left:0}
+.sbar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.sbar .grow{flex:1}
+.sbar .sb{border:1px solid var(--line);background:none;border-radius:7px;height:32px;min-width:32px;padding:0 9px;cursor:pointer}
+.sbar .sb:hover{background:color-mix(in srgb,var(--hi) 18%,transparent)}
+.sbar select{height:32px;border:1px solid var(--line);border-radius:7px;background:var(--bg);padding:0 6px}
+.sbar .sfind{height:32px;border:1px solid var(--line);border-radius:7px;background:var(--bg);padding:0 8px;width:170px;font-size:14px}
+.sbar .sfindn{font-size:12px;color:var(--mute);min-width:3em}
+.sview{position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;background:light-dark(#e9ece7,#0b0d0c)}
+.scv,.sov{position:absolute;inset:0;width:100%;height:100%}
+.scv{transform-origin:0 0}
+.sov{pointer-events:none}
+:root[data-theme=dark] .scv{filter:invert(.93) hue-rotate(180deg)}
+.smsg{position:absolute;left:8px;bottom:8px;background:var(--ink);color:var(--bg);font:12px "IBM Plex Mono",monospace;padding:3px 8px;border-radius:6px}
+aside .chips{display:flex;flex-wrap:wrap;gap:4px}
+aside a.chip{border:1px solid var(--line);border-radius:99px;padding:0 8px;font-size:12px;border-bottom:1px solid var(--line)}
+aside a.chip:hover{border-color:var(--hi)}
+@media(max-width:760px){main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 38vh}
+body[data-view=split] main{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) minmax(0,1fr) 30vh}
+body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-left:0;border-top:1px solid var(--line)}header h1 span{display:none}}
 </style>
 </head>
 <body>
 <header>
   <h1 id="title">Boardview <span>local .brd viewer</span></h1>
-  <button class="tb primary" id="openBtn" title="Open a .brd file (O)">Open .brd</button>
+  <button class="tb primary" id="openBtn" title="Open a .brd board and/or its schematic PDF (O)">Open…</button>
   <div class="search needs-board"><input id="q" type="search" placeholder="Part or net — U1, GND, PLTRST…" autocomplete="off" spellcheck="false" aria-label="Search parts and nets"><div id="sugg" role="listbox"></div></div>
   <div class="seg needs-board" role="group" aria-label="Board side"><button id="sTop" aria-pressed="true">Top</button><button id="sBot" aria-pressed="false">Bottom</button></div>
   <details class="layers needs-board"><summary>Layers</summary><div class="pop" id="layerPop"></div></details>
   <button class="tb needs-board" id="measure" aria-pressed="false" title="Measure distance (M)">Measure</button>
   <button class="tb needs-board" id="fit" title="Fit board (F)">Fit</button>
+  <div class="seg needs-schem" role="group" aria-label="View (S)"><button id="vBoard" aria-pressed="true" title="Board only (S cycles)">Board</button><button id="vSplit" aria-pressed="false" title="Board and schematic side by side">Split</button><button id="vSchem" aria-pressed="false" title="Schematic only">Schematic</button></div>
   <button class="tb" id="themeBtn" aria-label="Switch theme">☀</button>
 </header>
 
@@ -145,9 +172,9 @@ body:not(.loaded) .zoomctl{display:none}
       <div class="card">
         <div id="openView">
           <h2>Open an Allegro board</h2>
-          <p>Drop a Cadence Allegro <span class="mono">.brd</span> anywhere on this page, or</p>
-          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,application/octet-stream"></label>
-          <p class="lock">The file is read and parsed in this browser tab with WebAssembly. It is never uploaded.</p>
+          <p>Drop a Cadence Allegro <span class="mono">.brd</span> anywhere on this page, together with its schematic PDF if you have it, or</p>
+          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.pdf,application/pdf,application/octet-stream" multiple></label>
+          <p class="lock">Files are read and parsed in this browser tab. They are never uploaded.</p>
           <label class="remember"><input type="checkbox" id="remember"> Keep recent files on this device</label>
           <div class="recent" id="recent"></div>
           <div class="err" id="err" role="alert"></div>
@@ -168,16 +195,33 @@ body:not(.loaded) .zoomctl{display:none}
     <div id="coord"></div>
     <div id="legend"></div>
   </div>
+  <section id="schem" aria-label="Schematic">
+    <div class="sbar">
+      <button class="sb sprev" title="Previous page (PgUp)" aria-label="Previous page">‹</button>
+      <select class="spage" aria-label="Schematic page"></select>
+      <button class="sb snext" title="Next page (PgDn)" aria-label="Next page">›</button>
+      <input class="sfind" type="search" placeholder="Find in schematic" aria-label="Find in schematic" autocomplete="off" spellcheck="false">
+      <span class="sfindn mono"></span>
+      <span class="grow"></span>
+      <button class="sb szout" title="Zoom out" aria-label="Zoom out">−</button>
+      <button class="sb szin" title="Zoom in" aria-label="Zoom in">+</button>
+      <button class="sb sfit" title="Fit page">Fit</button>
+    </div>
+    <div class="sview">
+      <canvas class="scv"></canvas><canvas class="sov"></canvas>
+      <div class="smsg" hidden></div>
+    </div>
+  </section>
   <aside id="info">
     <div class="empty">
       <h2>Inspector</h2>
       <p>Click a pin, via or trace to light up its net on both sides. Click a part body to list its pins. Search finds parts and nets.</p>
-      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>O</kbd> open · <kbd>Esc</kbd> clear</p>
+      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>O</kbd> open · <kbd>S</kbd> board/split/schematic · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> schematic page · <kbd>Esc</kbd> clear</p>
       <div id="boardInfo"></div>
     </div>
   </aside>
 </main>
-<div id="dragHint">Drop the .brd to open it</div>
+<div id="dragHint">Drop the .brd and/or schematic PDF to open</div>
 <div id="toast" role="status"></div>
 <script type="module" src="app.js"></script>
 </body>

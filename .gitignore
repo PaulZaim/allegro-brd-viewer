@@ -1,5 +1,6 @@
-# Board files and exported board data are vendor-confidential: never commit them.
+# Board files, schematics and exported board data are vendor-confidential: never commit them.
 *.[bB][rR][dD]
+*.[pP][dD][fF]
 board.json
 fills.json
 *-net-notes.json

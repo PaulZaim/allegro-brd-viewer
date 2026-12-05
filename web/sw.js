@@ -27,6 +27,10 @@ self.addEventListener('fetch', (e) => {
     const cache = await caches.open(CACHE);
     const hit = await cache.match(req, { ignoreSearch: true }) ||
       (req.mode === 'navigate' ? await cache.match('./', { ignoreSearch: true }) || await cache.match('index.html') : null);
-    return hit || fetch(req);
+    if (hit) return hit;
+    // Not precached (pdf.js fonts, CMaps, decoders): fetch once, keep for offline.
+    const res = await fetch(req);
+    if (res.ok && res.type === 'basic') cache.put(req, res.clone());
+    return res;
   })());
 });

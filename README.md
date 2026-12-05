@@ -2,7 +2,7 @@
 
 A boardview for motherboard repair that opens **Cadence Allegro `.brd` files directly in your browser**. Pick or drop a file and it is parsed on your machine with WebAssembly. Then click a pin to light up its net, search parts and nets, flip to the bottom side, measure distances, and keep diode-mode notes per net.
 
-**Your board files never leave your computer.** There is no server and no upload, and the page loads nothing from other sites: no CDNs, fonts or analytics. A Content-Security-Policy enforces this, so the page cannot send data to any other host. After the first visit the app also works offline.
+**Your board and schematic files never leave your computer.** There is no server and no upload, and the page loads nothing from other sites: no CDNs, fonts or analytics. A Content-Security-Policy enforces this, so the page cannot send data to any other host. After the first visit the app also works offline.
 
 The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to WebAssembly.
 
@@ -16,11 +16,19 @@ The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to We
 |---|---|
 | Pan / zoom | drag · mouse wheel · pinch · the + / − / fit buttons at the bottom right |
 | Select | click a pin, via or trace for its net (all layers); click a part body for its pin/net table. Click the part or net name at the top of the right panel to jump to it on the board, switching sides if needed |
-| Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` open · `Esc` clear |
+| Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` open · `S` board/split/schematic · `PgUp`/`PgDn` schematic page · `Esc` clear |
 | Theme | ☀/☾ button at the top right; follows the system setting until you pick one |
 | Layers menu | pours, traces, vias, ghost of the other side, per copper layer |
 
 The bottom side is shown mirrored, as if you had flipped the board over.
+
+**Schematic.** Open the board's schematic PDF too: pick both files at once, drop them together, or add the PDF later. A **Board / Split / Schematic** switch appears; `S` cycles through them.
+- Selecting a part or net on the board jumps the schematic to the sheet where it appears and highlights it (pink for parts, cyan for nets). The right panel lists every page it is on; click a page chip to go there. Multi-section symbols such as `UH2A`, `UH2B` count as `UH2`.
+- In the schematic, part and net names that exist on the board are clickable: hovering shows what it is, clicking selects it on the board and jumps there.
+- Find in schematic searches all text (Enter / Shift+Enter for next / previous). `PgUp`/`PgDn` change page. In dark mode the schematic is shown inverted.
+- The board summary says how many of the board's parts were found in the schematic, so a mismatched PDF is easy to spot.
+
+This needs a schematic with real text (most vendor PDFs); a scanned image has nothing to link.
 
 **Net notes.** Select a net and type a diode-mode reading, a voltage, or anything else. Notes are saved in this browser (localStorage) and keyed to the board's content, so a renamed copy of the file keeps its notes. **Export notes** and **Import notes** move them between machines as JSON.
 
@@ -43,6 +51,7 @@ Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad
 * `shim/`: small stand-ins for the wxWidgets and KiCad headers the parser includes, so no wx library is needed, natively or in wasm. `wxString` is a `std::string`. `wxString::Format` is a variadic template that turns string arguments into `const char*` before calling `snprintf`. `wxLogTrace` and the `wxASSERT` family compile to nothing.
 * `src/brd_export.cpp`: walks the parsed database and extracts parts, values, pins with nets and pad shapes, part and board outlines, traces, vias and copper pours with their holes. Coordinates are 0.01 mil, Y up. Boards in other units are rescaled.
 * `src/wasm_api.cpp`: a plain C ABI (`brd_alloc`, `brd_run`, `brd_json`, `brd_buf_*`, `brd_free`), with progress reported once every 16k objects.
+* `web/schematic.js`: the schematic pane. [pdf.js](https://mozilla.github.io/pdf.js/) renders the PDF and extracts every word with its position; `app.js` decides which words are parts or nets. pdf.js is vendored in `web/vendor/pdfjs/` (see `VENDOR.md`; refresh with `scripts/vendor-pdfjs.sh`) and loaded only when a PDF is opened.
 * `web/`: the viewer (`index.html`, `app.js`), the worker, and a service worker that caches the app's own files for offline use. It never sees board data, because files are read from disk with no `fetch()`.
 
 Drawing stays responsive on large boards in three ways. While you zoom or pan, the last frame is moved and scaled as a picture, and a sharp redraw follows about 120 ms after you stop. When zoomed out, the static board (pours, traces, vias, both sides' parts) is drawn from a cached bitmap, with half-size copies for further zoom-out, instead of redrawing every object. Part and pin shapes are built once per board.
@@ -69,7 +78,7 @@ make native                          # build/native/brd2json, plain g++/clang, n
 ./build/native/brd2json board.brd    # print stats; add meta.json to also write the JSON
 
 make test BRD=path/to/board.brd      # run the browser wasm build in Node and check it
-python3 test/e2e.py path/to/board.brd   # headless Chromium: open, search, offline reload, no outside requests
+python3 test/e2e.py path/to/board.brd [--pdf schematic.pdf]   # headless Chromium: open, search, schematic links, offline reload, no outside requests
 ```
 
 `make test` cross-checks the geometry buffers against the stats. It also applies any `test/expect-*.json` that matches the board, for example `expect-la-h811p.json`, which checks part, pin, net and via counts and four known pin-to-net pairs. The board itself is never in the repo, so CI only builds. Run the checks locally with your own file.
@@ -78,11 +87,11 @@ python3 test/e2e.py path/to/board.brd   # headless Chromium: open, search, offli
 
 `.github/workflows/pages.yml` installs emsdk, builds the native CLI as a compile check, builds the site, and deploys `dist/` to Pages on every push to `main`. Pull requests are built but not deployed. To enable it, go to *Settings → Pages → Build and deployment → Source* and choose **GitHub Actions**.
 
-The workflow also fails if any `.brd`, `board.json` or `fills.json` is tracked.
+The workflow also fails if any `.brd`, `.pdf`, `board.json` or `fills.json` is tracked.
 
 ## Never commit board data
 
-Boards are often vendor-confidential. `.gitignore` excludes `*.brd` (any case), `board.json`, `fills.json` and exported notes. Keep your boards outside the repo, or rely on these ignores, and check `git status` before committing.
+Boards and schematics are often vendor-confidential. `.gitignore` excludes `*.brd` and `*.pdf` (any case), `board.json`, `fills.json` and exported notes. Keep your boards outside the repo, or rely on these ignores, and check `git status` before committing.
 
 ## KiCad sources
 
@@ -98,5 +107,6 @@ To update: `scripts/update-kicad.sh <commit-or-branch>`, then `make native && ma
 **GPL-3.0-or-later** (see [`LICENSE`](LICENSE)). The parser is KiCad code, so the whole app, including the compiled `.wasm` served from Pages, is covered by the GPL.
 
 * Allegro `.brd` parsing: **KiCad's Allegro importer** (`pcbnew/pcb_io/allegro`), Copyright Quilter and The KiCad Developers (see `third_party/kicad/AUTHORS.txt`), GPL-3.0-or-later.
+* Schematic rendering: **Mozilla pdf.js**, Apache-2.0 (`web/vendor/pdfjs/LICENSE`), with its bundled fonts and image decoders under their own licenses. Apache-2.0 code may be combined into a GPL-3.0 work.
 * IBM Plex Sans and IBM Plex Mono fonts: Copyright IBM Corp., SIL Open Font License 1.1 (`web/fonts/OFL.txt`), taken from the `@fontsource` packages.
 * Not affiliated with Cadence, KiCad or any board vendor. "Allegro" is a trademark of Cadence Design Systems.
