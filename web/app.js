@@ -38,13 +38,78 @@ const homeHTML = $('info').innerHTML;   // empty inspector, restored on clear
 
 // ------------------------------------------------------------ opening files
 
-let worker = null;
+let worker = null, busy = false, menuOpen = false;
+
+// Boards and schematics opened in this tab stay in memory (parsed), so the
+// menu can switch between them instantly. Nothing here is stored on disk.
+const session = [];   // { id, kind: 'brd' | 'pdf', name, size, file, json?, bufs?, secs?, pdfId?, state? }
+let activeBrd = null, activePdf = null, pendingPair = null;
+const fileId = (f) => `${f.name}|${f.size}|${f.lastModified}`;
 
 function setBusy(on, name) {
+  busy = on;
   $('openView').hidden = on;
   $('busyView').hidden = !on;
   if (name) $('busyName').textContent = name;
-  $('drop').style.display = on || !B ? '' : 'none';
+  updateDrop();
+}
+
+// The open card is shown at start, while loading, and as the menu.
+function updateDrop() {
+  $('drop').style.display = busy || !B || menuOpen ? '' : 'none';
+  document.body.classList.toggle('menu-open', menuOpen);
+  $('menuTitle').textContent = session.length ? 'Boards and schematics' : 'Open an Allegro board';
+  $('menuBack').hidden = !(menuOpen && (B || S.loaded));
+  renderSession();
+}
+
+function showMenu() { menuOpen = true; $('err').textContent = ''; updateDrop(); renderRecent(); $('menuBack').focus?.(); }
+function closeMenu() { if (!menuOpen) return; menuOpen = false; updateDrop(); }
+
+function renderSession() {
+  const el = $('session');
+  if (!session.length) { el.innerHTML = ''; return; }
+  const row = (e) => {
+    const active = e === activeBrd || e === activePdf;
+    return `<div class="${active ? 'on' : ''}"><button data-sess="${esc(e.id)}|${e.kind}" title="${active ? 'Currently open' : 'Switch to this file'}">` +
+      `<span class="kind">${e.kind === 'brd' ? 'Board' : 'Schematic'}</span>${esc(e.name)}</button>` +
+      (active ? '<span class="cur">open</span>' : `<button class="x" data-sessclose="${esc(e.id)}|${e.kind}" aria-label="Close ${esc(e.name)}" title="Close">✕</button>`) + '</div>';
+  };
+  el.innerHTML = `<div class="h">Open in this tab</div>` + session.map(row).join('');
+}
+
+$('session').addEventListener('click', (e) => {
+  const o = e.target.closest('[data-sess]'), c = e.target.closest('[data-sessclose]');
+  const find = (v) => { const [id, kind] = [v.slice(0, v.lastIndexOf('|')), v.slice(v.lastIndexOf('|') + 1)]; return session.find((x) => x.id === id && x.kind === kind); };
+  if (c) { const ent = find(c.dataset.sessclose); if (ent) session.splice(session.indexOf(ent), 1); renderSession(); return; }
+  if (!o) return;
+  const ent = find(o.dataset.sess);
+  if (!ent) return;
+  if (ent.kind === 'brd') { if (ent === activeBrd) closeMenu(); else switchBoard(ent); }
+  else { closeMenu(); if (ent === activePdf && S.loaded) { if (viewMode === 'board') setView('split'); } else openSchematic(ent.file); }
+});
+$('menuBack').addEventListener('click', closeMenu);
+$('drop').addEventListener('pointerdown', (e) => { if (menuOpen && e.target === $('drop')) closeMenu(); });
+
+function rememberView() {
+  if (activeBrd && B) activeBrd.state = { view: { ...view }, side, lay: [...show.lay] };
+}
+
+// Switch to a board parsed earlier in this tab, and to its schematic.
+function switchBoard(ent) {
+  rememberView();
+  activeBrd = ent; parseSecs = ent.secs;
+  loadBoard(ent.json, ent.bufs, ent.name);
+  if (ent.state) {
+    if (ent.state.side !== side) setSide(ent.state.side);
+    show.lay = new Set(ent.state.lay); syncLayers();
+    Object.assign(view, ent.state.view); draw();
+  }
+  const pdf = ent.pdfId && session.find((x) => x.kind === 'pdf' && x.id === ent.pdfId);
+  if (pdf && pdf !== activePdf) openSchematic(pdf.file);
+  else if (pdf && viewMode === 'board') setView('split');
+  // This board has no schematic of its own: don't show another board's.
+  else if (!pdf && S.loaded && viewMode !== 'board') setView('board');
 }
 
 function setStatus(text, value) {
@@ -55,6 +120,9 @@ function setStatus(text, value) {
 
 function openFile(file) {
   if (!file) return;
+  const id = fileId(file);
+  const have = session.find((x) => x.kind === 'brd' && x.id === id);
+  if (have) { if (pendingPair) { have.pdfId = pendingPair; pendingPair = null; } if (have !== activeBrd) switchBoard(have); else closeMenu(); return; }
   if (worker) worker.terminate();
   $('err').textContent = '';
   setBusy(true, file.name);
@@ -75,6 +143,10 @@ function openFile(file) {
       setTimeout(() => {
         try {
           parseSecs = ((performance.now() - t0) / 1000).toFixed(1);
+          rememberView();
+          const ent = { id, kind: 'brd', name: file.name, size: file.size, file, json: m.json, bufs: m.bufs, secs: parseSecs };
+          if (pendingPair) { ent.pdfId = pendingPair; pendingPair = null; }
+          session.push(ent); activeBrd = ent;
           loadBoard(m.json, m.bufs, file.name);
           if (remember()) saveRecent(file).catch(() => {});
         } catch (err) {
@@ -101,11 +173,12 @@ const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
 function openAny(files) {
   files = [...files];
   const pdf = files.find(isPdf), brd = files.find((f) => !isPdf(f));
+  if (brd && pdf) pendingPair = fileId(pdf);   // opened together: they belong together
   if (brd) openFile(brd);
   if (pdf) openSchematic(pdf);
 }
 $('file').addEventListener('change', (e) => { openAny(e.target.files); e.target.value = ''; });
-$('openBtn').addEventListener('click', () => $('file').click());
+$('openBtn').addEventListener('click', () => (menuOpen ? closeMenu() : showMenu()));
 
 // Drag and drop anywhere on the page.
 let dragDepth = 0;
@@ -160,6 +233,7 @@ function loadBoard(json, bufs, fileName) {
   $('drop').style.display = 'none';
   schemMatch = null;
   if (viewMode === 'schem') setView('split');
+  menuOpen = false; updateDrop();
   resize();
   fit();
   showHome();
@@ -763,9 +837,10 @@ q.addEventListener('blur', () => setTimeout(() => (sg.style.display = 'none'), 1
 document.addEventListener('keydown', (e) => {
   const tag = e.target.tagName;
   if (tag === 'TEXTAREA' && e.key === 'Escape') { e.target.blur(); return; }
+  if (menuOpen && e.key === 'Escape' && (B || S.loaded)) { closeMenu(); return; }
   if (e.target === q || tag === 'TEXTAREA' || tag === 'INPUT') return;
   if (e.ctrlKey || e.metaKey || e.altKey) { if ((e.ctrlKey || e.metaKey) && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); $('file').click(); } return; }
-  if (e.key === 'o' || e.key === 'O') { $('file').click(); return; }
+  if (e.key === 'o' || e.key === 'O') { menuOpen ? closeMenu() : showMenu(); return; }
   if ((e.key === 's' || e.key === 'S') && S.loaded) { setView({ board: 'split', split: 'schem', schem: 'board' }[viewMode]); return; }
   if ((e.key === 'PageDown' || e.key === 'PageUp') && S.loaded && viewMode !== 'board') { S.gotoPage(S.page + (e.key === 'PageDown' ? 1 : -1)); e.preventDefault(); return; }
   if (!B) return;
@@ -912,6 +987,16 @@ function partWords(ref) {
 const selWords = () => (sel.part >= 0 ? partWords(B.parts[sel.part].r) : sel.net ? [netName[sel.net]] : []);
 
 async function openSchematic(file) {
+  const id = fileId(file);
+  closeMenu();
+  if (activePdf?.id === id && S.loaded) { if (viewMode === 'board') setView('split'); return; }
+  let ent = session.find((x) => x.kind === 'pdf' && x.id === id);
+  if (!ent) { ent = { id, kind: 'pdf', name: file.name, size: file.size, file }; session.push(ent); }
+  activePdf = ent;
+  // A schematic opened while a board is shown belongs to that board (unless
+  // it came together with a board that is still loading).
+  if (activeBrd && pendingPair !== id) activeBrd.pdfId = id;
+  updateDrop();
   schemName = file.name.replace(/\.pdf$/i, ''); schemMatch = null;
   document.body.classList.add('has-schem');
   if (viewMode === 'board') setView(B || worker ? 'split' : 'schem');

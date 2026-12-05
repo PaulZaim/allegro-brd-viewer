@@ -9,14 +9,15 @@ The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to We
 ## Using it
 
 1. Open the site (for example `https://paulzaim.github.io/allegro-brd-viewer/`).
-2. Click **Open .brd** or drop a file anywhere on the page. An 80 MB, 1.8 M-object board opens in about a second.
+2. Click **Open…** or drop a file anywhere on the page. An 80 MB, 1.8 M-object board opens in about a second.
 3. Navigate:
 
 | | |
 |---|---|
 | Pan / zoom | drag · mouse wheel · pinch · the + / − / fit buttons at the bottom right |
 | Select | click a pin, via or trace for its net (all layers); click a part body for its pin/net table. Click the part or net name at the top of the right panel to jump to it on the board, switching sides if needed |
-| Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` open · `S` board/split/schematic · `PgUp`/`PgDn` schematic page · `Esc` clear |
+| Open… / `O` | the file menu: switch between the boards and schematics already open in this tab (instantly, keeping each board's side and zoom; a board's schematic comes along), choose new files, or recent files. `Esc` goes back to the board |
+| Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` file menu · `S` board/split/schematic · `PgUp`/`PgDn` schematic page · `Esc` clear |
 | Theme | ☀/☾ button at the top right; follows the system setting until you pick one |
 | Layers menu | pours, traces, vias, ghost of the other side, per copper layer |
 

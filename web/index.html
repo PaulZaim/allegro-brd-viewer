@@ -81,6 +81,20 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:0}
 .drop .recent button:hover{color:var(--hi)}
 .drop .recent .x{color:#6f8279;flex:none}
 body.dragging .drop,body.dragging #dragHint{display:grid!important}
+/* The open card as a menu over an open board */
+body.menu-open .drop{position:fixed;inset:0;z-index:40;background:#000a;backdrop-filter:blur(2px)}
+body.menu-open .drop .card{max-height:calc(100vh - 40px);overflow:auto;background:#0b0f0df2;border-style:solid}
+.drop .session{text-align:left;font-size:14px;margin:10px 0 4px}
+.drop .session .h{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:#8fa79b;margin-bottom:4px}
+.drop .session div:not(.h){display:flex;gap:8px;align-items:center;border-top:1px solid #23302a}
+.drop .session div.on{background:#14c8e614}
+.drop .session button{background:none;border:0;color:#e4ebe6;cursor:pointer;padding:8px 4px;text-align:left;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.drop .session button:hover{color:var(--hi)}
+.drop .session button.x{flex:none;color:#6f8279}
+.drop .session .kind{display:inline-block;min-width:6.5em;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#8fa79b}
+.drop .session .cur{flex:none;font-size:11px;color:var(--hi);border:1px solid var(--hi);border-radius:99px;padding:0 6px;margin-right:4px}
+.drop .back{margin-top:14px;background:none;border:1px solid #3a4a42;color:#c9d6cf;border-radius:8px;padding:7px 14px;cursor:pointer}
+.drop .back kbd{font:11px "IBM Plex Mono",monospace;border:1px solid #3a4a42;border-radius:4px;padding:0 4px;margin-left:4px}
 #dragHint{display:none;position:fixed;inset:0;z-index:50;place-items:center;background:#14c8e622;border:3px dashed var(--hi);color:#e8fbff;font:600 22px "IBM Plex Sans",sans-serif;pointer-events:none}
 
 aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:14px 16px}
@@ -123,6 +137,11 @@ body:not(.loaded) .zoomctl{display:none}
 :root[data-theme=light] .drop .err{color:#b0123f}
 :root[data-theme=light] .drop .recent div{border-color:#d9ddd8}
 :root[data-theme=light] .drop .recent button{color:#141a17}
+:root[data-theme=light] body.menu-open .drop{background:#0006}
+:root[data-theme=light] body.menu-open .drop .card{background:#fffffff2}
+:root[data-theme=light] .drop .session button{color:#141a17}
+:root[data-theme=light] .drop .session div:not(.h){border-color:#d9ddd8}
+:root[data-theme=light] .drop .back{color:#141a17;border-color:#b9c4be}
 /* Schematic pane and view modes */
 .needs-schem{display:none!important}
 body.has-schem .needs-schem{display:flex!important}
@@ -154,7 +173,7 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
 <body>
 <header>
   <h1 id="title">Boardview <span>local .brd viewer</span></h1>
-  <button class="tb primary" id="openBtn" title="Open a .brd board and/or its schematic PDF (O)">Open…</button>
+  <button class="tb primary" id="openBtn" title="Open boards and schematics, or switch between them (O)">Open…</button>
   <div class="search needs-board"><input id="q" type="search" placeholder="Part or net — U1, GND, PLTRST…" autocomplete="off" spellcheck="false" aria-label="Search parts and nets"><div id="sugg" role="listbox"></div></div>
   <div class="seg needs-board" role="group" aria-label="Board side"><button id="sTop" aria-pressed="true">Top</button><button id="sBot" aria-pressed="false">Bottom</button></div>
   <details class="layers needs-board"><summary>Layers</summary><div class="pop" id="layerPop"></div></details>
@@ -170,13 +189,15 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
     <div class="drop" id="drop">
       <div class="card">
         <div id="openView">
-          <h2>Open an Allegro board</h2>
+          <h2 id="menuTitle">Open an Allegro board</h2>
+          <div class="session" id="session"></div>
           <p>Drop a Cadence Allegro <span class="mono">.brd</span> anywhere on this page, together with its schematic PDF if you have it, or</p>
           <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.pdf,application/pdf,application/octet-stream" multiple></label>
           <p class="lock">Files are read and parsed in this browser tab. They are never uploaded.</p>
           <label class="remember"><input type="checkbox" id="remember"> Keep recent files on this device</label>
           <div class="recent" id="recent"></div>
           <div class="err" id="err" role="alert"></div>
+          <button class="back" id="menuBack" hidden>Back to the board <kbd>Esc</kbd></button>
         </div>
         <div id="busyView" hidden>
           <h2 id="busyName">Opening…</h2>
@@ -215,7 +236,7 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
     <div class="empty">
       <h2>Inspector</h2>
       <p>Click a pin, via or trace to light up its net on both sides. Click a part body to list its pins. Search finds parts and nets.</p>
-      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>O</kbd> open · <kbd>S</kbd> board/split/schematic · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> schematic page · <kbd>Esc</kbd> clear</p>
+      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>O</kbd> open / switch files · <kbd>S</kbd> board/split/schematic · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> schematic page · <kbd>Esc</kbd> clear</p>
       <div id="boardInfo"></div>
     </div>
   </aside>
