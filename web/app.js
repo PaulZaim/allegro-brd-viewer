@@ -611,7 +611,24 @@ function render() {
   const legend = `${side ? 'Bottom (mirrored)' : 'Top'} · ${[...show.lay].map((l) => B.layers[l]).join(', ') || 'no copper layers'}`;
   if ($('legend').textContent !== legend) $('legend').textContent = legend;
 }
+// Screen rectangles of the part names drawn in the last full frame. A click
+// on a name selects that part, even over a large pad, via or pour under it.
+let labelHits = { key: '', rects: [] };
+const labelKey = () => `${view.s}|${view.cx}|${view.cy}|${side}|${W}x${H}`;
+function labelAt(sx, sy) {
+  if (labelHits.key !== labelKey()) return -1;
+  let best = -1, area = Infinity;
+  for (const r of labelHits.rects) {
+    if (sx >= r.x0 && sx <= r.x1 && sy >= r.y0 && sy <= r.y1) {
+      const a = (r.x1 - r.x0) * (r.y1 - r.y0);
+      if (a < area) { area = a; best = r.pi; }   // smallest label wins where they overlap
+    }
+  }
+  return best;
+}
+
 function labels() {
+  const rects = [];
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   const [ax, ay] = toBrd(0, 0), [bx, by] = toBrd(W, H), X0 = Math.min(ax, bx), X1 = Math.max(ax, bx), Y0 = Math.min(ay, by), Y1 = Math.max(ay, by);
   let n = 0;
@@ -620,12 +637,15 @@ function labels() {
     const w = (b[2] - b[0]) * view.s, h = (b[3] - b[1]) * view.s; if (w < 22 && h < 22) return;
     const [sx, sy] = toScr((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), fs = Math.max(9, Math.min(22, (Math.min(w, h * 2.2) / Math.max(3, p.r.length)) * 1.5));
     ctx.font = `600 ${fs}px "IBM Plex Mono",monospace`; ctx.fillStyle = pi === sel.part ? C.labelSel : C.label; ctx.globalAlpha = 0.85; ctx.fillText(p.r, sx, sy); n++;
+    const tw = ctx.measureText(p.r).width / 2 + 4, th = fs / 2 + 3;
+    rects.push({ pi, x0: sx - tw, y0: sy - th, x1: sx + tw, y1: sy + th });
     if (view.s > 0.02) {
       ctx.font = '10px "IBM Plex Mono",monospace'; ctx.fillStyle = '#0b0d0c'; ctx.globalAlpha = 1;
       for (const q of p.p) { const qs = Math.min(q[4], q[5]) * view.s; if (qs < 14) continue; const [qx, qy] = toScr(q[2], q[3]); ctx.fillText(q[0], qx, qy); }
     }
   });
   ctx.globalAlpha = 1;
+  labelHits = { key: labelKey(), rects };
 }
 
 // ------------------------------------------------------------ measure tool
@@ -660,6 +680,8 @@ $('measure').onclick = () => toggleMeasure();
 // ------------------------------------------------------------ hit testing / selection
 
 function hit(sx, sy) {
+  const lp = labelAt(sx, sy);
+  if (lp >= 0) return { t: 'part', pi: lp };
   const [x, y] = toBrd(sx, sy), l = grid.get(Math.floor(x / GC) * 100000 + Math.floor(y / GC)) || [];
   let best = null, bs = 1e18; const tol = 4 / view.s;
   for (const it of l) {
