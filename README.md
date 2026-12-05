@@ -1,4 +1,4 @@
-# brd-viewer
+# allegro-brd-viewer
 
 A boardview for motherboard repair that opens **Cadence Allegro `.brd` files directly in your browser**. Pick or drop a file and it is parsed on your machine with WebAssembly. Then click a pin to light up its net, search parts and nets, flip to the bottom side, measure distances, and keep diode-mode notes per net.
 
