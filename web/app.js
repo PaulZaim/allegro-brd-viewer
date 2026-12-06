@@ -58,7 +58,7 @@ function setBusy(on, name) {
 function updateDrop() {
   $('drop').style.display = busy || !B || menuOpen ? '' : 'none';
   document.body.classList.toggle('menu-open', menuOpen);
-  $('menuTitle').textContent = session.length ? 'Boards and schematics' : 'Open an Allegro board';
+  $('menuTitle').textContent = session.length ? 'Boards and schematics' : 'Open a boardview';
   $('menuBack').hidden = !(menuOpen && (B || S.loaded));
   renderSession();
 }
@@ -215,7 +215,7 @@ function loadBoard(json, bufs, fileName) {
   B.tracks = meta.bufs.tracks.map((i) => bufs[i]);
   F = meta.bufs.fills.map((i) => bufs[i]);
 
-  boardTitle = fileName.replace(/\.brd$/i, '');
+  boardTitle = fileName.replace(/\.(brd|cad)$/i, '');
   boardId = hashString(json);
   notes = loadNotes();
 
@@ -227,7 +227,7 @@ function loadBoard(json, bufs, fileName) {
   buildPours();
   buildSidePaths();
   layerUI();
-  $('title').innerHTML = `${esc(boardTitle)} <span>Allegro ${esc(B.allegro || '?')}</span>`;
+  $('title').innerHTML = `${esc(boardTitle)} <span>${esc(formatName())}</span>`;
   document.title = `${boardTitle} · Boardview`;
   $('sTop').setAttribute('aria-pressed', 'true'); $('sBot').setAttribute('aria-pressed', 'false');
   document.body.classList.add('loaded');
@@ -247,9 +247,13 @@ function showHome() {
   if (B) $('boardInfo').innerHTML = boardSummary();
 }
 
+// "Allegro 17.2", "GenCAD 1.4", …
+const formatName = () => B.source || `Allegro ${B.allegro || '?'}`;
+
 function boardSummary() {
-  const s = B.stats;
-  return `<p><b>${esc(boardTitle)}</b><br>Allegro ${esc(B.allegro || '?')} · ${fmt(s.parts)} parts · ${fmt(s.pins)} pins · ${fmt(s.nets - 1)} nets · ${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` +
+  const s = B.stats, copper = s.vias || s.trackSegments || s.pours;
+  return `<p><b>${esc(boardTitle)}</b><br>${esc(formatName())} · ${fmt(s.parts)} parts · ${fmt(s.pins)} pins · ${fmt(s.nets - 1)} nets · ` +
+    (copper ? `${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` : 'parts and pins only (this file has no traces or vias). ') +
     `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` + schemSummary() + notesSummary();
 }
 
@@ -757,7 +761,7 @@ function showNet(n) {
   let tl = 0; const lay = new Set();
   for (let l = 0; l < B.layers.length; l++) { const T = B.tracks[l] || []; for (let i = 0; i < T.length; i += 6) if (T[i + 5] === n) { tl += Math.hypot(T[i + 2] - T[i], T[i + 3] - T[i + 1]); lay.add(B.layers[l]); } }
   const name = netName[n], note = notes[name]?.text || '';
-  $('info').innerHTML = `<h2><a class="locate" data-net="${n}" title="Show this net on the board">${esc(name)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${L.length} pins · ${vias} vias · ${mmOf(tl).toFixed(1)} mm of trace${lay.size ? ' on ' + esc([...lay].join(', ')) : ''}</div>
+  $('info').innerHTML = `<h2><a class="locate" data-net="${n}" title="Show this net on the board">${esc(name)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${L.length} pins${B.stats.vias || B.stats.trackSegments ? ` · ${vias} vias · ${mmOf(tl).toFixed(1)} mm of trace${lay.size ? ' on ' + esc([...lay].join(', ')) : ''}` : ''}</div>
   ${schemRow(name) ? `<div class="kv">${schemRow(name)}</div>` : ''}
   <label class="sub" for="noteText">Notes (diode mode, voltage, resistance…) — kept in this browser only</label>
   <textarea id="noteText" data-net="${esc(name)}" placeholder="e.g. 0.452 V diode · 3.3 V in S0 · 0 V in S5">${esc(note)}</textarea>

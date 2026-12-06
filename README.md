@@ -39,7 +39,10 @@ Opening a board on its own shows just that board; the previous board's schematic
 
 ### Supported files
 
-Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad's importer supports them. Development used an Allegro 17.2 board (Dell LA-H811P). Text boardview formats that also use `.brd` (Test-Link / BRDOUT) are detected and rejected with a clear message.
+* Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad's importer supports them. Tested with Allegro 17.2 (Dell LA-H811P) and 16.5 (LA-C361P).
+* **GenCAD 1.4** `.cad` files (`web/gencad.mjs`): board outline, pads and padstacks, shapes, component placement (side, rotation, mirroring), part values, nets, and traces/vias when the file has `$ROUTES`. Many boardview `.cad` files carry only parts, pins and nets; pins without a pad size get one from their spacing. Tested with LA-K411P Rev 1.0.
+
+Text boardview formats that also use `.brd` (Test-Link / BRDOUT) are detected and rejected with a clear message. OpenBoardView's `*.sqlite3` annotation files are not read; this app keeps its own per-net notes.
 
 ## How it works
 
@@ -80,7 +83,7 @@ Emscripten **3.1.52** is the tested version, and CI pins the same one. Other tar
 make native                          # build/native/brd2json, plain g++/clang, no wxWidgets
 ./build/native/brd2json board.brd    # print stats; add meta.json to also write the JSON
 
-make test BRD=path/to/board.brd      # run the browser wasm build in Node and check it
+make test BRD=path/to/board.brd      # run the browser build (wasm, or the GenCAD reader for .cad) in Node and check it
 python3 test/e2e.py path/to/board.brd [--pdf schematic.pdf]   # headless Chromium: open, search, schematic links, offline reload, no outside requests
 ```
 
@@ -90,11 +93,11 @@ python3 test/e2e.py path/to/board.brd [--pdf schematic.pdf]   # headless Chromiu
 
 `.github/workflows/pages.yml` installs emsdk, builds the native CLI as a compile check, builds the site, and deploys `dist/` to Pages on every push to `main`. Pull requests are built but not deployed. To enable it, go to *Settings → Pages → Build and deployment → Source* and choose **GitHub Actions**.
 
-The workflow also fails if any `.brd`, `.pdf`, `board.json` or `fills.json` is tracked.
+The workflow also fails if any `.brd`, `.cad`, `.pdf`, `.sqlite3`, `board.json` or `fills.json` is tracked.
 
 ## Never commit board data
 
-Boards and schematics are often vendor-confidential. `.gitignore` excludes `*.brd` and `*.pdf` (any case), `board.json`, `fills.json` and exported notes. Keep your boards outside the repo, or rely on these ignores, and check `git status` before committing.
+Boards and schematics are often vendor-confidential. `.gitignore` excludes `*.brd`, `*.cad` and `*.pdf` (any case), OpenBoardView `*.sqlite3` notes, `board.json`, `fills.json` and exported notes. Keep your boards outside the repo, or rely on these ignores, and check `git status` before committing.
 
 ## KiCad sources
 

@@ -1,6 +1,8 @@
 # Board files, schematics and exported board data are vendor-confidential: never commit them.
 *.[bB][rR][dD]
 *.[pP][dD][fF]
+*.[cC][aA][dD]
+*.sqlite3
 board.json
 fills.json
 *-net-notes.json

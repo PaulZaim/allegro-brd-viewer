@@ -10,6 +10,7 @@
 //      { type: 'error', message }
 import createBrdParser from './brdparse.mjs';
 import { parseBrd } from './parse-core.mjs';
+import { looksLikeGenCAD, parseGenCAD } from './gencad.mjs';
 
 const looksLikeText = (b) => {
   // Allegro binaries start with a 4-byte version magic and are full of NULs;
@@ -30,7 +31,14 @@ self.onmessage = async (e) => {
     const bytes = new Uint8Array(await file.arrayBuffer());
 
     if (looksLikeText(bytes)) {
-      throw new Error('This looks like a text boardview file (for example a Test-Link/BRDOUT .brd), not a Cadence Allegro binary .brd. Only Allegro binaries are supported.');
+      const text = new TextDecoder('utf-8').decode(bytes);
+      if (looksLikeGenCAD(text)) {
+        const t0 = performance.now();
+        const { json, bufs } = parseGenCAD(text, (done, max) => self.postMessage({ type: 'progress', phase: 0, done, max }));
+        self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
+        return;
+      }
+      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd and GenCAD .cad.');
     }
 
     const t0 = performance.now();

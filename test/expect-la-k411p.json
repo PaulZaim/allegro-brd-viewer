@@ -1,0 +1,6 @@
+{
+  "board": "LA-K411P Rev 1.0 (GenCAD 1.4, pins and nets only)",
+  "detect": { "part": "UGFX1", "parts": 4037 },
+  "stats": { "parts": 4037, "pins": 15887, "nets": 2841, "vias": 0 },
+  "layers": ["TOP", "BOTTOM"]
+}

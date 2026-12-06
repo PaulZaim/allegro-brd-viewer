@@ -6,8 +6,8 @@
 <!-- Everything is local: no third-party hosts are allowed to load or receive anything. -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>Boardview · local Allegro .brd viewer</title>
-<meta name="description" content="Open Cadence Allegro .brd files in your browser. Parsed locally with WebAssembly; files never leave your device.">
+<title>Boardview · local .brd / .cad viewer</title>
+<meta name="description" content="Open Cadence Allegro .brd and GenCAD .cad boardviews, with their schematics, in your browser. Parsed locally; files never leave your device.">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0e1210">
@@ -190,10 +190,10 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
     <div class="drop" id="drop">
       <div class="card">
         <div id="openView">
-          <h2 id="menuTitle">Open an Allegro board</h2>
+          <h2 id="menuTitle">Open a boardview</h2>
           <div class="session" id="session"></div>
-          <p>Drop a Cadence Allegro <span class="mono">.brd</span> anywhere on this page, together with its schematic PDF if you have it, or</p>
-          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.pdf,application/pdf,application/octet-stream" multiple></label>
+          <p>Drop a Cadence Allegro <span class="mono">.brd</span> or GenCAD <span class="mono">.cad</span> boardview anywhere on this page, together with its schematic PDF if you have it, or</p>
+          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.cad,.pdf,application/pdf,application/octet-stream" multiple></label>
           <p class="lock">Files are read and parsed in this browser tab. They are never uploaded.</p>
           <label class="remember"><input type="checkbox" id="remember"> Keep recent files on this device</label>
           <div class="recent" id="recent"></div>
@@ -244,7 +244,7 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
     </div>
   </aside>
 </main>
-<div id="dragHint">Drop the .brd and/or schematic PDF to open</div>
+<div id="dragHint">Drop the boardview and/or schematic PDF to open</div>
 <div id="toast" role="status"></div>
 <script type="module" src="app.js"></script>
 </body>

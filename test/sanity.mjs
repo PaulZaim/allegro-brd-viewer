@@ -2,7 +2,7 @@
 //
 // Runs the wasm parser in Node on a local .brd and checks the result.
 //
-//   node test/sanity.mjs path/to/board.brd [expect.json ...]
+//   node test/sanity.mjs path/to/board.brd|board.cad [expect.json ...]
 //
 // With no expect files, every test/expect-*.json whose "detect" part is on
 // the board is applied. Prints stats either way. Nothing is written to disk.
@@ -10,6 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseBrd } from '../web/parse-core.mjs';
+import { looksLikeGenCAD, parseGenCAD } from '../web/gencad.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [brdPath, ...expectArgs] = process.argv.slice(2);
@@ -27,17 +28,20 @@ const bytes = await readFile(brdPath);
 
 let lastPct = -1;
 const t0 = performance.now();
-const { json, bufs, heapBytes } = await parseBrd(createBrdParser, bytes, (phase, done, max) => {
-  if (phase === 0) {
-    const pct = Math.floor((100 * done) / Math.max(max, 1));
-    if (pct >= lastPct + 10) { process.stderr.write(`parsing ${pct}%\n`); lastPct = pct; }
-  } else if (done === 0) process.stderr.write('extracting\n');
-}, { wasmBinary });
+const text = bytes.subarray(0, 2000).toString('latin1');
+const { json, bufs, heapBytes = 0 } = looksLikeGenCAD(text)
+  ? parseGenCAD(bytes.toString('utf8'))
+  : await parseBrd(createBrdParser, bytes, (phase, done, max) => {
+    if (phase === 0) {
+      const pct = Math.floor((100 * done) / Math.max(max, 1));
+      if (pct >= lastPct + 10) { process.stderr.write(`parsing ${pct}%\n`); lastPct = pct; }
+    } else if (done === 0) process.stderr.write('extracting\n');
+  }, { wasmBinary });
 const ms = performance.now() - t0;
 const B = JSON.parse(json);
 
 console.log(`parsed ${(bytes.length / 1048576).toFixed(1)} MB in ${(ms / 1000).toFixed(2)} s, wasm heap ${(heapBytes / 1048576).toFixed(0)} MB`);
-console.log(`Allegro ${B.allegro}, ${B.layers.length} copper layers: ${B.layers.join(', ')}`);
+console.log(`${B.source || 'Allegro ' + B.allegro}, ${B.layers.length} copper layers: ${B.layers.join(', ')}`);
 console.log('stats', B.stats);
 
 // Cross-check the buffers against the stats.
@@ -58,7 +62,9 @@ if (!expects.length) expects = (await readdir(here)).filter(f => /^expect-.*\.js
 const parts = new Map(B.parts.map(p => [p.r, p]));
 for (const f of expects) {
   const E = JSON.parse(await readFile(f, 'utf8'));
-  if (E.detect && !parts.has(E.detect.part) && !expectArgs.length) continue;
+  // A check file applies when its marker part is there and, if given, the part count matches.
+  const matches = !E.detect || (parts.has(E.detect.part) && (!E.detect.parts || B.stats.parts === E.detect.parts));
+  if (!matches && !expectArgs.length) continue;
   console.log(`\nchecking ${E.board}`);
   for (const [k, v] of Object.entries(E.stats || {})) check(B.stats[k] === v, `${k} = ${B.stats[k]} (expected ${v})`);
   for (const [k, [v, tol]] of Object.entries(E.approx || {})) check(Math.abs(B.stats[k] - v) <= v * tol, `${k} = ${B.stats[k]} (expected about ${v})`);
