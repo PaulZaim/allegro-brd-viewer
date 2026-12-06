@@ -1,0 +1,6 @@
+{
+  "board": "LA-J143P Rev 1.0 (GenCAD 1.4, CAMCAD export with vias)",
+  "detect": { "part": "UC1", "parts": 2727 },
+  "stats": { "parts": 2727, "pins": 9597, "nets": 1798, "vias": 18831 },
+  "layers": ["TOP", "BOTTOM"]
+}

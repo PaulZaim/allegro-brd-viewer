@@ -156,7 +156,9 @@ export function parseGenCAD(text, onProgress = () => {}) {
         else if (k === 'VIA') {
           // VIA padstack x y layer drill
           const st = stacks.get(w[1]), pad = st && pads.get(st.pad), bb = pad && bbox(pad.segs);
-          vias.push([+w[2], +w[3], bb ? Math.max(bb[2] - bb[0], bb[3] - bb[1]) : 0, parseFloat(w[5]) || st?.drill || 0, route.net]);
+          // VIA padstack x y layer drill [id]; a negative drill means "use the padstack's".
+          const drill = parseFloat(w[5]);
+          vias.push([+w[2], +w[3], bb ? Math.max(bb[2] - bb[0], bb[3] - bb[1]) : 0, drill > 0 ? drill : st?.drill || 0, route.net]);
         }
         break;
     }
@@ -187,9 +189,14 @@ export function parseGenCAD(text, onProgress = () => {}) {
     const dev = devices.get(c.device) || devices.get(c.ref);
     const value = dev ? dev.value || dev.part || '' : '';
     const rad = (c.rot * Math.PI) / 180, cs = Math.cos(rad), sn = Math.sin(rad);
+    // MIRRORY mirrors the shape across its Y axis (x -> -x), MIRRORX across
+    // its X axis (y -> -y); then rotate counter-clockwise, then move. Checked
+    // against via and test-point positions on a CAMCAD export (LA-J143P):
+    // bottom pins land a median 29 mil from a via on their own net this way,
+    // ~200 mil the other way round.
     const xf = (x, y) => {
-      if (c.mirX) x = -x;
-      if (c.mirY) y = -y;
+      if (c.mirY) x = -x;
+      if (c.mirX) y = -y;
       return [c.x + x * cs - y * sn, c.y + x * sn + y * cs];
     };
     const pins = sh.pins.map((p) => {

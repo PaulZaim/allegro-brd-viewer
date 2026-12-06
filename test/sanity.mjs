@@ -57,6 +57,26 @@ for (const i of B.bufs.fills) {
 }
 check(pours === B.stats.pours, `fill streams hold ${B.stats.pours} pours`);
 
+// Placement: on boards with vias, pins should sit close to a via of their
+// own net. A wrong rotation/mirror convention pushes this far up.
+if (B.stats.vias) {
+  const V = bufs[B.bufs.vias], byNet = new Map();
+  for (let i = 0; i < V.length; i += 5) { const n = V[i + 4]; if (!byNet.has(n)) byNet.set(n, []); byNet.get(n).push(V[i], V[i + 1]); }
+  for (const sideNo of [0, 1]) {
+    const ds = [];
+    for (const p of B.parts) if (p.s === sideNo) for (const q of p.p) {
+      const vs = byNet.get(q[1]);
+      if (!q[1] || !vs || B.nets[q[1]] === 'GND') continue;
+      let d = Infinity; for (let i = 0; i < vs.length; i += 2) d = Math.min(d, Math.hypot(vs[i] - q[2], vs[i + 1] - q[3]));
+      ds.push(d / 100);
+    }
+    if (ds.length < 50) continue;
+    ds.sort((a, b) => a - b);
+    const med = ds[ds.length >> 1];
+    check(med < 100, `${sideNo ? 'bottom' : 'top'} pins sit near their nets' vias (median ${med.toFixed(1)} mil)`);
+  }
+}
+
 let expects = expectArgs;
 if (!expects.length) expects = (await readdir(here)).filter(f => /^expect-.*\.json$/.test(f)).map(f => path.join(here, f));
 const parts = new Map(B.parts.map(p => [p.r, p]));

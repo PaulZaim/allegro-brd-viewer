@@ -40,7 +40,7 @@ Opening a board on its own shows just that board; the previous board's schematic
 ### Supported files
 
 * Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad's importer supports them. Tested with Allegro 17.2 (Dell LA-H811P) and 16.5 (LA-C361P).
-* **GenCAD 1.4** `.cad` files (`web/gencad.mjs`): board outline, pads and padstacks, shapes, component placement (side, rotation, mirroring), part values, nets, and traces/vias when the file has `$ROUTES`. Many boardview `.cad` files carry only parts, pins and nets; pins without a pad size get one from their spacing. Tested with LA-K411P Rev 1.0.
+* **GenCAD 1.4** `.cad` files (`web/gencad.mjs`): board outline, pads and padstacks, shapes, component placement (side, rotation, mirroring), part values, nets, and traces/vias when the file has `$ROUTES`. Many boardview `.cad` files carry only parts, pins and nets; pins without a pad size get one from their spacing. Tested with LA-K411P Rev 1.0 (pins and nets only) and LA-J143P Rev 1.0 (a CAMCAD export with rotated and mirrored parts and vias). `make test` checks placement on any board with vias: pins must sit near vias of their own net.
 
 Text boardview formats that also use `.brd` (Test-Link / BRDOUT) are detected and rejected with a clear message. OpenBoardView's `*.sqlite3` annotation files are not read; this app keeps its own per-net notes.
 
