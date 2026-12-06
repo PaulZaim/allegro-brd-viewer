@@ -87,7 +87,10 @@ try:
             check(pg.evaluate(f"!!__bv.schem().wordPos({ref!r})"), f'schematic jumped to a page showing {ref}')
             shot(pg, '5-schematic')
             # Schematic -> board: click that refdes in the schematic.
+            # Select something else (the schematic follows it), then bring the
+            # part back into view in the schematic and click it there.
             pg.evaluate("__bv.selectNet(1, false)"); pg.wait_for_timeout(300)
+            pg.evaluate(f"__bv.schem().focus([{ref!r}])"); pg.wait_for_timeout(800)
             x, y = pg.evaluate(f"__bv.schem().wordPos({ref!r})")
             r = pg.evaluate("(() => { const b = document.querySelector('.sview').getBoundingClientRect(); return [b.left, b.top]; })()")
             pg.mouse.click(r[0] + x, r[1] + y); pg.wait_for_timeout(600)
