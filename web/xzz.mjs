@@ -80,17 +80,7 @@ export function parseXZZ(src, key = null) {
   const net = (idx) => netOf.get(idx) || 0;
 
   const edge = [], copper = new Map(), pads = [], encParts = [];
-  const arcSegs = (cx, cy, r, a0, a1) => {
-    if (a0 > a1) [a0, a1] = [a1, a0];
-    if (a1 - a0 > 180) a0 += 360;   // as OpenBoardView: take the short way round
-    const out = [], n = 10, d = Math.PI / 180;
-    let px = cx + r * Math.cos(a0 * d), py = cy + r * Math.sin(a0 * d);
-    for (let i = 1; i < n; i++) {
-      const a = (a0 + (a1 - a0) * i / (n - 1)) * d, qx = cx + r * Math.cos(a), qy = cy + r * Math.sin(a);
-      out.push([px, py, qx, qy]); px = qx; py = qy;
-    }
-    return out;
-  };
+  const arcSegs = arcSegments;
   const addCopper = (layer, s, w, n) => { if (!copper.has(layer)) copper.set(layer, []); copper.get(layer).push([...s, w, n]); };
 
   for (let p = mainAt + 4, e = mainAt + 4 + mainSize; p + 5 <= e;) {
@@ -106,7 +96,9 @@ export function parseXZZ(src, key = null) {
       else if (layer >= 1 && layer <= 16) for (const s of segs) addCopper(layer, s, sz >= 28 ? i32(o + 24) : 0, sz >= 32 ? net(u32(o + 28)) : 0);
     } else if (type === 0x09 && sz >= 28) {
       const nl = u32(o + 20), name = str(o + 24, nl), size = o + 24 + nl + 4 <= o + sz ? i32(o + 24 + nl) : 0;
-      pads.push({ name, x: i32(o + 4), y: i32(o + 8), size, net: net(u32(o + sz - 4)) });
+      // Net: 32 bytes after the name, as in pin records (older files: the last u32).
+      const at = o + 24 + nl + 32, n = at + 4 <= o + sz ? u32(at) : u32(o + sz - 4);
+      pads.push({ name, x: i32(o + 4), y: i32(o + 8), size, net: net(n) });
     } else if (type === 0x07) {
       encParts.push(b.subarray(o, o + sz));
     }
@@ -125,17 +117,21 @@ export function parseXZZ(src, key = null) {
     if (bad > encParts.length / 2) throw new KeyError('That XZZ key does not decrypt this file.');
   }
 
-  // XZZ files usually draw the board twice (top and bottom views next to
-  // each other); like OpenBoardView, show both copies as the file lays them
-  // out, all on the top side.
+  // XZZ files usually draw the board twice: the top side, and next to it the
+  // bottom side as seen from below (mirrored across the line between the
+  // two copies). Each part says which side it is on; fold the bottom copy
+  // back onto the top so both sides share one set of coordinates.
+  const fold = dualFold(edge, parts);
+  const at = (x, y, bottom) => (fold && bottom ? fold.map(x, y) : [x, y]);
+  const outlineSegs = fold ? fold.topEdge : edge;
   const S = (v) => Math.round(v / RAW_PER_OUT);
   const mil = 10000;   // raw units per mil
   let nPins = 0;
   const out = parts.map((p) => {
+    const pins = p.pins.map((q) => { const [x, y] = at(q.x, q.y, p.bottom); return { ...q, x, y }; });
     let cx = 0, cy = 0;
-    for (const q of p.pins) { cx += q.x; cy += q.y; }
-    cx /= p.pins.length; cy /= p.pins.length;
-    const pins = p.pins;
+    for (const q of pins) { cx += q.x; cy += q.y; }
+    cx /= pins.length; cy /= pins.length;
     const P = pins.map((q) => {
       let d = Infinity;
       for (const o of pins) if (o !== q) d = Math.min(d, Math.hypot(o.x - q.x, o.y - q.y));
@@ -143,12 +139,16 @@ export function parseXZZ(src, key = null) {
       return [q.name, q.net, S(q.x), S(q.y), S(size), S(size), pins.length <= 3 ? 'r' : 'c'];
     });
     nPins += P.length;
-    return { r: p.ref, d: p.device || '', f: '', s: 0, x: S(cx), y: S(cy), a: 0, o: [], p: P };
+    const o = [];
+    for (const [x1, y1, x2, y2] of p.outline) { const a = at(x1, y1, p.bottom), b = at(x2, y2, p.bottom); o.push(S(a[0]), S(a[1]), S(b[0]), S(b[1])); }
+    const rot = ((fold && p.bottom ? fold.angle(p.rot) : p.rot) % 360 + 360) % 360;
+    return { r: p.ref, d: p.device && p.device !== p.ref ? p.device : '', f: '', s: p.bottom ? 1 : 0, x: S(cx), y: S(cy), a: rot, o, p: P };
   });
 
   const vias = [];
   for (const t of pads) {
-    vias.push(S(t.x), S(t.y), S(t.size > 0 && t.size < 200 * mil ? t.size : 40 * mil), 0, t.net);
+    const [x, y] = fold && fold.inBottom(t.x, t.y) ? fold.map(t.x, t.y) : [t.x, t.y];
+    vias.push(S(x), S(y), S(t.size > 0 && t.size < 200 * mil ? t.size : 40 * mil), 0, t.net);
   }
 
   const layerIds = [...copper.keys()].sort((a, b) => a - b);
@@ -161,7 +161,7 @@ export function parseXZZ(src, key = null) {
   while (tracks.length < layers.length) tracks.push(new Int32Array(0));
 
   const outline = [];
-  for (const s of edge) outline.push(S(s[0]), S(s[1]), S(s[2]), S(s[3]));
+  for (const s of outlineSegs) outline.push(S(s[0]), S(s[1]), S(s[2]), S(s[3]));
 
   const L = layers.length;
   const meta = {
@@ -177,6 +177,18 @@ export function parseXZZ(src, key = null) {
   return { json: JSON.stringify(meta), bufs };
 }
 
+function arcSegments(cx, cy, r, a0, a1) {
+  if (a0 > a1) [a0, a1] = [a1, a0];
+  if (a1 - a0 > 180) a0 += 360;   // as OpenBoardView: take the short way round
+  const out = [], n = 10, d = Math.PI / 180;
+  let px = cx + r * Math.cos(a0 * d), py = cy + r * Math.sin(a0 * d);
+  for (let i = 1; i < n; i++) {
+    const a = (a0 + (a1 - a0) * i / (n - 1)) * d, qx = cx + r * Math.cos(a), qy = cy + r * Math.sin(a);
+    out.push([px, py, qx, qy]); px = qx; py = qy;
+  }
+  return out;
+}
+
 // One decrypted part record -> { ref, device, pins: [{name, x, y, net}] }, or
 // null if it does not have the expected layout (wrong key).
 function readPart(buf, net) {
@@ -188,6 +200,8 @@ function readPart(buf, net) {
   if (!ok(0)) return null;
   const size = u32(0);
   if (size + 4 > buf.length || size + 4 < buf.length - 8) return null;   // DES pads to 8 bytes
+  // Header: copper layer (1 top, 16 bottom), x, y, rotation x10000, 2 bytes.
+  const layer = u32(4), rot = i32(16) / 10000;
   let p = 4 + 18;
   if (!ok(p)) return null;
   const gl = u32(p); p += 4;
@@ -199,10 +213,16 @@ function readPart(buf, net) {
   const nl = u32(p); p += 4;
   if (!sane(nl) || !ok(p, nl)) return null;
   const ref = str(p, nl); p += nl;
-  const pins = [];
+  const pins = [], outline = [];
   while (p < size + 4) {
     const t = buf[p]; p += 1;
-    if (t === 0x01 || t === 0x05 || t === 0x06) {
+    if (t === 0x05 && ok(p, 24)) {   // silkscreen line: size, layer, x1, y1, x2, y2, width
+      outline.push([i32(p + 8), i32(p + 12), i32(p + 16), i32(p + 20)]);
+      p += u32(p) + 4;
+    } else if (t === 0x01 && ok(p, 28)) {   // silkscreen arc: size, layer, x, y, r, start, end
+      outline.push(...arcSegments(i32(p + 8), i32(p + 12), i32(p + 16), i32(p + 20) / 10000, i32(p + 24) / 10000));
+      p += u32(p) + 4;
+    } else if (t === 0x01 || t === 0x05 || t === 0x06) {
       if (!ok(p)) return null;
       p += u32(p) + 4;
     } else if (t === 0x09) {
@@ -221,5 +241,33 @@ function readPart(buf, net) {
       break;   // unknown sub-block: keep what we have, as OpenBoardView does
     }
   }
-  return pins.length ? { ref: ref.trim(), device: device.trim(), pins } : null;
+  return pins.length ? { ref: ref.trim(), device: device.trim(), bottom: layer === 16, rot, outline, pins } : null;
+}
+
+// If the edge is two equal boxes side by side or stacked (top copy and the
+// mirrored bottom copy), return how to map bottom-copy points onto the top
+// copy. Which box is the top is decided by where the top-side parts are.
+function dualFold(segs, parts) {
+  if (segs.length < 8) return null;
+  for (const axis of [0, 1]) {
+    const iv = segs.map((s) => [Math.min(s[axis], s[axis + 2]), Math.max(s[axis], s[axis + 2])]).sort((a, b) => a[0] - b[0]);
+    const g = [];
+    for (const [a, c] of iv) { const l = g[g.length - 1]; if (l && a <= l[1]) l[1] = Math.max(l[1], c); else g.push([a, c]); }
+    if (g.length !== 2) continue;
+    const w0 = g[0][1] - g[0][0], w1 = g[1][1] - g[1][0];
+    if (!(w0 > 0 && Math.abs(w0 - w1) / w0 < 0.02)) continue;
+    const mid = (g[0][1] + g[1][0]) / 2;
+    let lo = 0, hi = 0;
+    for (const p of parts) if (!p.bottom) { const v = p.pins[0][axis === 0 ? 'x' : 'y']; if (v < mid) lo++; else hi++; }
+    const top = hi > lo ? g[1] : g[0], bot = hi > lo ? g[0] : g[1];
+    const inBottom = (x, y) => ((axis === 0 ? x : y) < mid) === (bot === g[0]);
+    const flip = (v) => top[0] + (bot[1] - v);   // mirror across the gap between the copies
+    return {
+      inBottom,
+      map: (x, y) => (axis === 0 ? [flip(x), y] : [x, flip(y)]),
+      angle: (a) => (axis === 0 ? 180 - a : -a),
+      topEdge: segs.filter((s) => !inBottom((s[0] + s[2]) / 2, (s[1] + s[3]) / 2)),
+    };
+  }
+  return null;
 }

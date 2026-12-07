@@ -319,7 +319,6 @@ function boardSummary() {
       : copper ? `${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` : 'parts and pins only (this file has no traces or vias). ') +
     `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` +
     (s.lockedParts ? `<p class="sub"><b>This XZZ file's ${fmt(s.lockedParts)} parts are encrypted, so only the outline and test pads are shown.</b> <button class="tb" data-act="xzzkey">Enter XZZ key</button></p>` : '') +
-    (B.source === 'XZZPCB' && !s.lockedParts ? '<p class="sub">XZZ files draw the board twice (top and bottom views side by side); both copies are shown as in the file.</p>' : '') +
     schemSummary() + notesSummary();
 }
 

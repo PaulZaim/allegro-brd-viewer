@@ -12,6 +12,8 @@ import path from 'node:path';
 import { parseBrd } from '../web/parse-core.mjs';
 import { looksLikeGenCAD, parseGenCAD } from '../web/gencad.mjs';
 import { bundleASC, parseASC } from '../web/asc.mjs';
+import { looksLikeXZZ, parseXZZ } from '../web/xzz.mjs';
+import { parseKeyHex } from '../web/des.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // An ASC set is several .asc files: take them all, as the app does.
@@ -35,6 +37,7 @@ const t0 = performance.now();
 const text = bytes.subarray(0, 2000).toString('latin1');
 const { json, bufs, heapBytes = 0 } = ascPaths.length
   ? parseASC(bundleASC(await Promise.all(ascPaths.map(async (p) => [path.basename(p), await readFile(p, 'latin1')]))))
+  : looksLikeXZZ(bytes) ? parseXZZ(bytes, parseKeyHex(process.env.XZZ_KEY))   // key from the environment, never stored
   : looksLikeGenCAD(text)
   ? parseGenCAD(bytes.toString('utf8'))
   : await parseBrd(createBrdParser, bytes, (phase, done, max) => {
@@ -66,7 +69,7 @@ check(pours === B.stats.pours, `fill streams hold ${B.stats.pours} pours`);
 // Placement: on boards with vias, pins should sit close to a via of their
 // own net. A wrong rotation/mirror convention pushes this far up.
 // ASC: the "vias" are test-fixture nails, each placed on a pin of its net.
-if (B.stats.testPoints) {
+if (B.stats.testPoints && B.source === 'Tebo-ICT ASC') {
   const V = bufs[B.bufs.vias], pinsByNet = new Map(), ds = [];
   for (const p of B.parts) for (const q of p.p) { if (!pinsByNet.has(q[1])) pinsByNet.set(q[1], []); pinsByNet.get(q[1]).push(q[2], q[3]); }
   for (let i = 0; i < V.length; i += 5) {
