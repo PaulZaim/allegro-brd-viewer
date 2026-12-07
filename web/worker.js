@@ -4,14 +4,16 @@
 // file and terminates it afterwards, so the wasm heap (a few hundred MB for
 // a large board) is released as soon as the result is handed over.
 //
-// in:  { file: File }
+// in:  { file: File, xzzKey?: hex string }
 // out: { type: 'progress', phase, done, max }
 //      { type: 'done', json, bufs: Int32Array[], ms, heapBytes }  (buffers transferred)
-//      { type: 'error', message }
+//      { type: 'error', message, code? }   (code 'xzz-key': the XZZ key is wrong)
 import createBrdParser from './brdparse.mjs';
 import { parseBrd } from './parse-core.mjs';
 import { looksLikeGenCAD, parseGenCAD } from './gencad.mjs';
 import { looksLikeASC, parseASC } from './asc.mjs';
+import { looksLikeXZZ, parseXZZ } from './xzz.mjs';
+import { parseKeyHex } from './des.mjs';
 
 const looksLikeText = (b) => {
   // Allegro binaries start with a 4-byte version magic and are full of NULs;
@@ -26,10 +28,17 @@ const looksLikeText = (b) => {
 };
 
 self.onmessage = async (e) => {
-  const { file } = e.data;
+  const { file, xzzKey } = e.data;
   try {
     self.postMessage({ type: 'progress', phase: -1, done: 0, max: 1 });
     const bytes = new Uint8Array(await file.arrayBuffer());
+
+    if (looksLikeXZZ(bytes)) {
+      const t0 = performance.now();
+      const { json, bufs } = parseXZZ(bytes, parseKeyHex(xzzKey));
+      self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
+      return;
+    }
 
     if (looksLikeText(bytes)) {
       const text = new TextDecoder('utf-8').decode(bytes);
@@ -45,7 +54,7 @@ self.onmessage = async (e) => {
         self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
         return;
       }
-      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd, GenCAD .cad, Tebo-ICT .asc sets and board view PDFs.');
+      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd, GenCAD .cad, Tebo-ICT .asc sets, XZZ .pcb and board view PDFs.');
     }
 
     const t0 = performance.now();
@@ -58,6 +67,6 @@ self.onmessage = async (e) => {
 
     self.postMessage({ type: 'done', json, bufs, ms, heapBytes }, bufs.map((b) => b.buffer));
   } catch (err) {
-    self.postMessage({ type: 'error', message: String(err && err.message || err) });
+    self.postMessage({ type: 'error', message: String(err && err.message || err), code: err && err.code });
   }
 };

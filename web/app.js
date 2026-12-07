@@ -7,6 +7,8 @@
 
 import { createSchematic, pdfKind, REFDES } from './schematic.js';
 import { bundleASC, ascBoardName } from './asc.mjs';
+import { looksLikeXZZ, xzzKeyLooksValid } from './xzz.mjs';
+import { parseKeyHex } from './des.mjs';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -120,8 +122,29 @@ function setStatus(text, value) {
   if (value == null) p.removeAttribute('value'); else p.value = value;
 }
 
-function openFile(file) {
+// XZZ .pcb files keep their parts DES-encrypted. The key is not part of this
+// app: the user enters it once and it stays in this browser (localStorage).
+const XZZ_KEY = 'bv-xzz-key';
+const storedXzzKey = () => { try { return localStorage.getItem(XZZ_KEY) || ''; } catch { return ''; } };
+function askXzzKey(again) {
+  for (;;) {
+    const t = prompt((again ? 'That key did not work. ' : '') +
+      'The parts in XZZ .pcb files are encrypted. Enter the XZZ key (16 hex digits, the same "XZZ PCB Key" OpenBoardView uses). ' +
+      'It is kept in this browser only. Cancel to open just the outline and test pads.', '');
+    if (t == null || !t.trim()) return '';
+    const k = parseKeyHex(t);
+    if (k && xzzKeyLooksValid(k)) { try { localStorage.setItem(XZZ_KEY, t.trim()); } catch { /* private mode */ } return t.trim(); }
+    again = true;
+  }
+}
+async function xzzKeyFor(file) {
+  if (!looksLikeXZZ(new Uint8Array(await file.slice(0, 32).arrayBuffer()))) return undefined;
+  return storedXzzKey() || askXzzKey(false);
+}
+
+async function openFile(file, opts = {}) {
   if (!file) return;
+  const xzzKey = opts.xzzKey !== undefined ? opts.xzzKey : await xzzKeyFor(file);
   const id = fileId(file);
   const have = session.find((x) => x.kind === 'brd' && x.id === id);
   if (have) { if (pendingPair) { have.pdfId = pendingPair; pendingPair = null; } if (have !== activeBrd) switchBoard(have); else closeMenu(); return; }
@@ -159,11 +182,18 @@ function openFile(file) {
       }, 16);
     } else if (m.type === 'error') {
       worker.terminate(); worker = null;
+      if (m.code === 'xzz-key') {
+        try { localStorage.removeItem(XZZ_KEY); } catch { /* ignore */ }
+        const k = askXzzKey(true);
+        setBusy(false);
+        openFile(file, { xzzKey: k });
+        return;
+      }
       fail(m.message);
     }
   };
   worker.onerror = (e) => { worker && worker.terminate(); worker = null; fail(e.message || 'The parser failed to start.'); };
-  worker.postMessage({ file });
+  worker.postMessage({ file, xzzKey });
 }
 
 function fail(msg) {
@@ -284,9 +314,13 @@ const formatName = () => B.source || `Allegro ${B.allegro || '?'}`;
 function boardSummary() {
   const s = B.stats, copper = s.vias || s.trackSegments || s.pours;
   return `<p><b>${esc(boardTitle)}</b><br>${esc(formatName())} · ${fmt(s.parts)} parts · ${fmt(s.pins)} pins · ${fmt(s.nets - 1)} nets · ` +
-    (s.testPoints ? `${fmt(s.testPoints)} test points; parts and pins only (no traces or vias in this format). `
+    (s.lockedParts ? `${fmt(s.testPoints)} test pads. `
+      : s.testPoints ? `${fmt(s.testPoints)} test points; parts and pins only (no traces or vias in this format). `
       : copper ? `${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` : 'parts and pins only (this file has no traces or vias). ') +
-    `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` + schemSummary() + notesSummary();
+    `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` +
+    (s.lockedParts ? `<p class="sub"><b>This XZZ file's ${fmt(s.lockedParts)} parts are encrypted, so only the outline and test pads are shown.</b> <button class="tb" data-act="xzzkey">Enter XZZ key</button></p>` : '') +
+    (B.source === 'XZZPCB' && !s.lockedParts ? '<p class="sub">XZZ files draw the board twice (top and bottom views side by side); both copies are shown as in the file.</p>' : '') +
+    schemSummary() + notesSummary();
 }
 
 function addGrid(x0, y0, x1, y1, item) {
@@ -805,8 +839,18 @@ $('info').addEventListener('click', (e) => {
   if (a && a.dataset.sw) { showInSchem(a.dataset.sw, +a.dataset.sp); return; }
   if (a) { if (a.dataset.net) selectNet(+a.dataset.net, true); else if (a.dataset.part) selectPart(+a.dataset.part, true); return; }
   const btn = e.target.closest('button[data-act]');
+  if (btn && btn.dataset.act === 'xzzkey') { reopenWithXzzKey(); return; }
   if (btn) noteAction(btn.dataset.act);
 });
+
+function reopenWithXzzKey() {
+  const ent = activeBrd;
+  const k = askXzzKey(false);
+  if (!k || !ent) return;
+  session.splice(session.indexOf(ent), 1);
+  if (activeBrd === ent) activeBrd = null;
+  openFile(ent.file, { xzzKey: k });
+}
 
 function setSide(s) {
   side = s; $('sTop').setAttribute('aria-pressed', !s); $('sBot').setAttribute('aria-pressed', !!s);
@@ -1186,7 +1230,7 @@ function schemSummary() {
   updateSchemMatch();   // cheap; always current (both PDFs may still be indexing)
   const m = schemMatch;
   const warn = m && m.total && m.parts / m.total < 0.5 ? ' <b>Few parts match: is this the schematic for this board?</b>' : '';
-  return `<p><b>Schematic:</b> ${esc(schemName)}${m ? ` — ${fmt(m.parts)} of ${fmt(m.total)} parts found in it.${warn} Click a part or net name in the schematic to find it on the board; selecting on the board finds it in the schematic. <kbd>S</kbd> switches views.` : ' — indexing text…'}</p>`;
+  return `<p><b>Schematic:</b> ${esc(schemName)}${m ? `${m.total ? ` — ${fmt(m.parts)} of ${fmt(m.total)} parts found in it.` : '.'}${warn} Click a part or net name in the schematic to find it on the board; selecting on the board finds it in the schematic. <kbd>S</kbd> switches views.` : ' — indexing text…'}</p>`;
 }
 
 // ------------------------------------------------------------ boardview PDFs
