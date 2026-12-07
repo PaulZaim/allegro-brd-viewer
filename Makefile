@@ -2,6 +2,7 @@
 #
 #   make wasm     build/web/brdparse.{mjs,wasm}   (needs emsdk's em++ on PATH)
 #   make site     dist/  = web/ + wasm, ready for GitHub Pages or any static server
+#                 (SITE_URL=https://… sets the address used in sitemap.xml / robots.txt)
 #   make native   build/native/brd2json            (plain g++/clang, no wxWidgets)
 #   make test BRD=path/to/board.brd                 run test/sanity.mjs against the wasm
 #   make serve    serve dist/ on http://localhost:8000
@@ -40,6 +41,7 @@ site: wasm
 	rm -rf dist && mkdir -p dist
 	cp -r web/. dist/
 	cp build/web/brdparse.mjs build/web/brdparse.wasm dist/
+	$(NODE) scripts/seo.mjs dist $(SITE_URL)
 	$(NODE) scripts/stamp-sw.mjs dist
 
 build/native/brd2json: $(PARSER) $(EXPORT) src/brd_cli.cpp $(HEADERS) Makefile

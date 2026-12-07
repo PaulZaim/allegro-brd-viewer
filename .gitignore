@@ -2,6 +2,7 @@
 *.[bB][rR][dD]
 *.[pP][dD][fF]
 *.[cC][aA][dD]
+*.[aA][sS][cC]
 *.sqlite3
 board.json
 fills.json

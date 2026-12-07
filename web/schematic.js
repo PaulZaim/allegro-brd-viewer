@@ -27,6 +27,24 @@ async function loadPdfJs() {
 
 const WHEEL_ZOOM = Math.log(1.45) / 100;
 
+// Reference designators: C5001, UH2, MTP76101, PR6601, RN7704 …
+export const REFDES = /^[A-Z]{1,6}\d{1,6}[A-Z]?$/;
+
+// Is this PDF a boardview (a drawing of the board with part names) rather
+// than a schematic? Boardview PDFs have a few pages made mostly of part names.
+export async function pdfKind(file) {
+  if (/board[ _-]?view|[_ -]bv[_ .-]/i.test(file.name)) return 'board';
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useWorkerFetch: true, standardFontDataUrl: PDFJS + 'standard_fonts/', cMapUrl: PDFJS + 'cmaps/', cMapPacked: true }).promise;
+  try {
+    if (doc.numPages > 6) return 'schematic';
+    const page = await doc.getPage(1);
+    const words = (await page.getTextContent()).items.flatMap((it) => it.str.split(/\s+/)).filter(Boolean);
+    const ref = words.filter((w) => REFDES.test(w) || /^(?:[A-Z]{1,6}\d{1,6}){2,}$/.test(w)).length;
+    return words.length >= 150 && ref / words.length > 0.5 ? 'board' : 'schematic';
+  } finally { doc.destroy(); }
+}
+
 export function createSchematic(root, hooks) {
   const $ = (sel) => root.querySelector(sel);
   const view = $('.sview'), cv = $('.scv'), ov = $('.sov'), msg = $('.smsg');
@@ -43,10 +61,13 @@ export function createSchematic(root, hooks) {
   // ------------------------------------------------------------ loading
 
   async function open(file) {
-    const lib = await loadPdfJs();
+    // Drop the previous document (and its word index) right away, so nothing
+    // reads a stale index while the new one loads.
     const myGen = ++gen;
     close();
-    hooks.status?.('Opening schematic…');
+    const lib = await loadPdfJs();
+    if (myGen !== gen) return;
+    hooks.status?.(`Opening ${hooks.noun || 'schematic'}…`);
     const data = new Uint8Array(await file.arrayBuffer());
     const task = lib.getDocument({
       data,
@@ -80,7 +101,7 @@ export function createSchematic(root, hooks) {
   async function buildIndex(myGen) {
     for (let p = 1; p <= doc.numPages; p++) {
       if (myGen !== gen) return;
-      if (p % 5 === 1) hooks.status?.(`Indexing schematic text… ${p}/${doc.numPages}`);
+      if (p % 5 === 1) hooks.status?.(`Indexing ${hooks.noun || 'schematic'} text… ${p}/${doc.numPages}`);
       const page = await doc.getPage(p);
       const vp = page.getViewport({ scale: 1 });
       pages[p].w = vp.width; pages[p].h = vp.height;
@@ -100,16 +121,20 @@ export function createSchematic(root, hooks) {
           const lead = t.match(/^[(\[{"',;:]+/); if (lead) { t = t.slice(lead[0].length); start += lead[0].length; }
           const tail = t.match(/[)\]}"',;:.]+$/); if (tail && !/\[\d+\]$/.test(t)) t = t.slice(0, -tail[0].length);
           if (!t) continue;
-          const t0 = start / str.length, t1 = (start + t.length) / str.length;
-          let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-          for (const [tt, hh] of [[t0, -0.15], [t1, -0.15], [t0, 0.95], [t1, 0.95]]) {
-            const px = e + ux * width * tt + vx * height * hh, py = f + uy * width * tt + vy * height * hh;
-            const [qx, qy] = vp.convertToViewportPoint(px, py);
-            x0 = Math.min(x0, qx); y0 = Math.min(y0, qy); x1 = Math.max(x1, qx); y1 = Math.max(y1, qy);
+          // A word can hold several names run together ("C5001C5036" in
+          // boardview PDFs); the hook says how to split it.
+          for (const [sub, off] of hooks.split?.(t) || [[t, 0]]) {
+            const t0 = (start + off) / str.length, t1 = (start + off + sub.length) / str.length;
+            let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+            for (const [tt, hh] of [[t0, -0.15], [t1, -0.15], [t0, 0.95], [t1, 0.95]]) {
+              const px = e + ux * width * tt + vx * height * hh, py = f + uy * width * tt + vy * height * hh;
+              const [qx, qy] = vp.convertToViewportPoint(px, py);
+              x0 = Math.min(x0, qx); y0 = Math.min(y0, qy); x1 = Math.max(x1, qx); y1 = Math.max(y1, qy);
+            }
+            const k = words.length;
+            words.push({ t: sub, x0, y0, x1, y1 });
+            let l = index.get(sub); if (!l) index.set(sub, (l = [])); l.push([p, k]);
           }
-          const k = words.length;
-          words.push({ t, x0, y0, x1, y1 });
-          let l = index.get(t); if (!l) index.set(t, (l = [])); l.push([p, k]);
         }
       }
       pages[p].words = words;

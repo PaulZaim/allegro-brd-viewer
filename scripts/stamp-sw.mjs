@@ -20,7 +20,7 @@ files.sort();
 // Precache the app itself. pdf.js's fonts, CMaps and decoders (several MB,
 // most never needed) are cached the first time a schematic asks for them.
 const lazy = /^vendor\/pdfjs\/(cmaps|standard_fonts|wasm|iccs)\//;
-const list = files.filter((f) => f !== 'sw.js' && !/\.(txt|md)$/.test(f) && !/(^|\/)LICENSE[^/]*$/.test(f) && !lazy.test(f));
+const list = files.filter((f) => f !== 'sw.js' && !/\.(txt|md|xml)$/.test(f) && !/(^|\/)LICENSE[^/]*$/.test(f) && !lazy.test(f));
 const h = createHash('sha256');
 for (const f of files.filter((f) => f !== 'sw.js')) { h.update(f); h.update(await readFile(path.join(dist, f))); }
 const version = h.digest('hex').slice(0, 12);

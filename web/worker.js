@@ -11,6 +11,7 @@
 import createBrdParser from './brdparse.mjs';
 import { parseBrd } from './parse-core.mjs';
 import { looksLikeGenCAD, parseGenCAD } from './gencad.mjs';
+import { looksLikeASC, parseASC } from './asc.mjs';
 
 const looksLikeText = (b) => {
   // Allegro binaries start with a 4-byte version magic and are full of NULs;
@@ -32,13 +33,19 @@ self.onmessage = async (e) => {
 
     if (looksLikeText(bytes)) {
       const text = new TextDecoder('utf-8').decode(bytes);
+      if (looksLikeASC(text)) {
+        const t0 = performance.now();
+        const { json, bufs } = parseASC(text);
+        self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
+        return;
+      }
       if (looksLikeGenCAD(text)) {
         const t0 = performance.now();
         const { json, bufs } = parseGenCAD(text, (done, max) => self.postMessage({ type: 'progress', phase: 0, done, max }));
         self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
         return;
       }
-      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd and GenCAD .cad.');
+      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd, GenCAD .cad, Tebo-ICT .asc sets and board view PDFs.');
     }
 
     const t0 = performance.now();

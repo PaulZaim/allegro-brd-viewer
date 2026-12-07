@@ -8,6 +8,7 @@
 <meta name="referrer" content="no-referrer">
 <title>Boardview · local .brd / .cad viewer</title>
 <meta name="description" content="Open Cadence Allegro .brd and GenCAD .cad boardviews, with their schematics, in your browser. Parsed locally; files never leave your device.">
+<link rel="canonical" href="https://paulzaim.github.io/allegro-brd-viewer/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0e1210">
@@ -143,6 +144,11 @@ body:not(.loaded) .zoomctl{display:none}
 :root[data-theme=light] .drop .session button{color:#141a17}
 :root[data-theme=light] .drop .session div:not(.h){border-color:#d9ddd8}
 :root[data-theme=light] .drop .back{color:#141a17;border-color:#b9c4be}
+/* Board view PDF: a second PDF viewer over the board canvas */
+#pboard{position:absolute;inset:0;display:none;flex-direction:column;background:var(--panel);z-index:2}
+body.pdfboard #pboard{display:flex}
+body.pdfboard .search.needs-board{opacity:1;pointer-events:auto}
+body.pdfboard header .needs-board:not(.search){display:none}
 /* Schematic pane and view modes */
 .needs-schem{display:none!important}
 body.has-schem .needs-schem{display:flex!important}
@@ -192,8 +198,8 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
         <div id="openView">
           <h2 id="menuTitle">Open a boardview</h2>
           <div class="session" id="session"></div>
-          <p>Drop a Cadence Allegro <span class="mono">.brd</span> or GenCAD <span class="mono">.cad</span> boardview anywhere on this page, together with its schematic PDF if you have it, or</p>
-          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.cad,.pdf,application/pdf,application/octet-stream" multiple></label>
+          <p>Drop a boardview anywhere on this page: Allegro <span class="mono">.brd</span>, GenCAD <span class="mono">.cad</span>, a set of Tebo-ICT <span class="mono">.asc</span> files, or a board view PDF. Add its schematic PDF if you have it. Or</p>
+          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.cad,.asc,.pdf,application/pdf,application/octet-stream" multiple></label>
           <p class="lock">Files are read and parsed in this browser tab. They are never uploaded.</p>
           <label class="remember"><input type="checkbox" id="remember"> Keep recent files on this device</label>
           <div class="recent" id="recent"></div>

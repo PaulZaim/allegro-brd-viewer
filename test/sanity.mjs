@@ -11,11 +11,15 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseBrd } from '../web/parse-core.mjs';
 import { looksLikeGenCAD, parseGenCAD } from '../web/gencad.mjs';
+import { bundleASC, parseASC } from '../web/asc.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const [brdPath, ...expectArgs] = process.argv.slice(2);
+// An ASC set is several .asc files: take them all, as the app does.
+const args = process.argv.slice(2);
+const ascPaths = args.filter((a) => /\.asc$/i.test(a));
+const [brdPath, ...expectArgs] = ascPaths.length ? [ascPaths[0], ...args.filter((a) => !/\.asc$/i.test(a))] : args;
 if (!brdPath) {
-  console.error('usage: node test/sanity.mjs board.brd [expect.json ...]');
+  console.error('usage: node test/sanity.mjs board.brd|board.cad|*.asc [expect.json ...]');
   process.exit(2);
 }
 
@@ -29,7 +33,9 @@ const bytes = await readFile(brdPath);
 let lastPct = -1;
 const t0 = performance.now();
 const text = bytes.subarray(0, 2000).toString('latin1');
-const { json, bufs, heapBytes = 0 } = looksLikeGenCAD(text)
+const { json, bufs, heapBytes = 0 } = ascPaths.length
+  ? parseASC(bundleASC(await Promise.all(ascPaths.map(async (p) => [path.basename(p), await readFile(p, 'latin1')]))))
+  : looksLikeGenCAD(text)
   ? parseGenCAD(bytes.toString('utf8'))
   : await parseBrd(createBrdParser, bytes, (phase, done, max) => {
     if (phase === 0) {
@@ -59,7 +65,18 @@ check(pours === B.stats.pours, `fill streams hold ${B.stats.pours} pours`);
 
 // Placement: on boards with vias, pins should sit close to a via of their
 // own net. A wrong rotation/mirror convention pushes this far up.
-if (B.stats.vias) {
+// ASC: the "vias" are test-fixture nails, each placed on a pin of its net.
+if (B.stats.testPoints) {
+  const V = bufs[B.bufs.vias], pinsByNet = new Map(), ds = [];
+  for (const p of B.parts) for (const q of p.p) { if (!pinsByNet.has(q[1])) pinsByNet.set(q[1], []); pinsByNet.get(q[1]).push(q[2], q[3]); }
+  for (let i = 0; i < V.length; i += 5) {
+    const ps = pinsByNet.get(V[i + 4]); if (!V[i + 4] || !ps) continue;
+    let d = Infinity; for (let j = 0; j < ps.length; j += 2) d = Math.min(d, Math.hypot(ps[j] - V[i], ps[j + 1] - V[i + 1]));
+    ds.push(d / 100);
+  }
+  ds.sort((a, b) => a - b);
+  check(ds.length > 0 && ds[ds.length >> 1] < 5, `test points sit on pins of their nets (median ${ds[ds.length >> 1]?.toFixed(1)} mil, ${ds.length} nails)`);
+} else if (B.stats.vias) {
   const V = bufs[B.bufs.vias], byNet = new Map();
   for (let i = 0; i < V.length; i += 5) { const n = V[i + 4]; if (!byNet.has(n)) byNet.set(n, []); byNet.get(n).push(V[i], V[i + 1]); }
   for (const sideNo of [0, 1]) {

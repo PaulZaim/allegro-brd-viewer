@@ -5,7 +5,8 @@
 // is sent anywhere; recent files and net notes are kept in this browser only
 // when the user asks for it.
 
-import { createSchematic } from './schematic.js';
+import { createSchematic, pdfKind, REFDES } from './schematic.js';
+import { bundleASC, ascBoardName } from './asc.mjs';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -56,10 +57,10 @@ function setBusy(on, name) {
 
 // The open card is shown at start, while loading, and as the menu.
 function updateDrop() {
-  $('drop').style.display = busy || !B || menuOpen ? '' : 'none';
+  $('drop').style.display = busy || (!B && !pdfBoard) || menuOpen ? '' : 'none';
   document.body.classList.toggle('menu-open', menuOpen);
   $('menuTitle').textContent = session.length ? 'Boards and schematics' : 'Open a boardview';
-  $('menuBack').hidden = !(menuOpen && (B || S.loaded));
+  $('menuBack').hidden = !(menuOpen && (B || pdfBoard || S.loaded));
   renderSession();
 }
 
@@ -97,6 +98,7 @@ function rememberView() {
 
 // Switch to a board parsed earlier in this tab, and to its schematic.
 function switchBoard(ent) {
+  if (ent.pdfBoard) { openPdfBoard(ent.file); return; }
   rememberView();
   activeBrd = ent; parseSecs = ent.secs;
   loadBoard(ent.json, ent.bufs, ent.name);
@@ -172,12 +174,33 @@ function fail(msg) {
 
 const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
 // A board, a schematic PDF, or both at once.
-function openAny(files) {
+const isAsc = (f) => /\.asc$/i.test(f.name);
+
+// Tebo-ICT boardviews come as several .asc files (Pins, Parts, Format,
+// Nails, Nets); picked together they become one board file, so the file
+// menu, recent files and pairs treat them as one.
+async function ascBundle(files) {
+  if (files.length === 1 && (await files[0].slice(0, 12).text()).startsWith('\u0001ASC-FILE')) return files[0];
+  const texts = await Promise.all(files.map(async (f) => [f.name, await f.text()]));
+  const text = bundleASC(texts);
+  return new File([text], `${ascBoardName(text)}.asc`, { lastModified: Math.max(...files.map((f) => f.lastModified)) });
+}
+
+// Boards (.brd, .cad, a set of .asc, or a boardview PDF) and/or a schematic
+// PDF. A PDF is a boardview if it looks like one (a few pages of part names).
+async function openAny(files) {
   files = [...files];
-  const pdf = files.find(isPdf), brd = files.find((f) => !isPdf(f));
-  if (brd && pdf) pendingPair = fileId(pdf);   // opened together: they belong together
-  if (brd) openFile(brd);
-  if (pdf) openSchematic(pdf);
+  let brd = files.find((f) => !isPdf(f) && !isAsc(f));
+  const asc = files.filter(isAsc);
+  if (!brd && asc.length) brd = await ascBundle(asc);
+  let boardPdf = null, schem = null;
+  for (const f of files.filter(isPdf)) {
+    const kind = await pdfKind(f).catch(() => 'schematic');
+    if (kind === 'board' && !brd && !boardPdf) boardPdf = f; else if (!schem) schem = f;
+  }
+  if ((brd || boardPdf) && schem) pendingPair = fileId(schem);   // opened together: they belong together
+  if (brd) openFile(brd); else if (boardPdf) openPdfBoard(boardPdf);
+  if (schem) openSchematic(schem);
 }
 $('file').addEventListener('change', (e) => { openAny(e.target.files); e.target.value = ''; });
 $('openBtn').addEventListener('click', () => (menuOpen ? closeMenu() : showMenu()));
@@ -215,7 +238,7 @@ function loadBoard(json, bufs, fileName) {
   B.tracks = meta.bufs.tracks.map((i) => bufs[i]);
   F = meta.bufs.fills.map((i) => bufs[i]);
 
-  boardTitle = fileName.replace(/\.(brd|cad)$/i, '');
+  boardTitle = fileName.replace(/\.(brd|cad|asc)$/i, '');
   boardId = hashString(json);
   notes = loadNotes();
 
@@ -230,6 +253,7 @@ function loadBoard(json, bufs, fileName) {
   $('title').innerHTML = `${esc(boardTitle)} <span>${esc(formatName())}</span>`;
   document.title = `${boardTitle} · Boardview`;
   $('sTop').setAttribute('aria-pressed', 'true'); $('sBot').setAttribute('aria-pressed', 'false');
+  pdfBoard = null; document.body.classList.remove('pdfboard');
   document.body.classList.add('loaded');
   setBusy(false);
   $('drop').style.display = 'none';
@@ -245,6 +269,13 @@ function loadBoard(json, bufs, fileName) {
 function showHome() {
   $('info').innerHTML = homeHTML;
   if (B) $('boardInfo').innerHTML = boardSummary();
+  else if (pdfBoard) $('boardInfo').innerHTML = pdfBoardSummary();
+}
+
+function pdfBoardSummary() {
+  const refs = BP.loaded ? [...BP.words()].filter((w) => REFDES.test(w)).length : 0;
+  return `<p><b>${esc(boardTitle)}</b><br>Board view PDF${BP.indexed ? ` · ${fmt(refs)} part names` : ' · reading…'}. ` +
+    `This format is a drawing: it has no pins or nets. Click a part name, or search for it, to find it in the schematic; clicking a part in the schematic finds it here.</p>` + schemSummary();
 }
 
 // "Allegro 17.2", "GenCAD 1.4", …
@@ -253,7 +284,8 @@ const formatName = () => B.source || `Allegro ${B.allegro || '?'}`;
 function boardSummary() {
   const s = B.stats, copper = s.vias || s.trackSegments || s.pours;
   return `<p><b>${esc(boardTitle)}</b><br>${esc(formatName())} · ${fmt(s.parts)} parts · ${fmt(s.pins)} pins · ${fmt(s.nets - 1)} nets · ` +
-    (copper ? `${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` : 'parts and pins only (this file has no traces or vias). ') +
+    (s.testPoints ? `${fmt(s.testPoints)} test points; parts and pins only (no traces or vias in this format). `
+      : copper ? `${fmt(s.vias)} vias · ${B.layers.length} copper layers. ` : 'parts and pins only (this file has no traces or vias). ') +
     `Parsed locally in ${parseSecs} s. The bottom view is mirrored, as you'd see it with the board flipped.</p>` + schemSummary() + notesSummary();
 }
 
@@ -840,6 +872,7 @@ stage.addEventListener('wheel', (e) => {
 
 let hits = [], hi = 0; const q = $('q'), sg = $('sugg');
 function doSearch() {
+  if (!B && pdfBoard) return pdfSearch();
   if (!B) return;
   const s = q.value.trim().toUpperCase(); if (!s) { sg.style.display = 'none'; return; } hits = [];
   B.parts.forEach((p, i) => { const r = p.r.toUpperCase(); if (r === s) hits.unshift({ t: 'part', i, sc: 0 }); else if (r.startsWith(s)) hits.push({ t: 'part', i, sc: 1 + r.length }); });
@@ -851,7 +884,10 @@ function doSearch() {
   sg.style.display = 'block'; mark();
 }
 function mark() { [...sg.children].forEach((c, k) => c.classList.toggle('on', k === hi)); }
-function pick(k) { const h = hits[k]; if (!h) return; sg.style.display = 'none'; q.blur(); h.t === 'part' ? selectPart(h.i, true) : selectNet(h.i, true); }
+function pick(k) {
+  const h = hits[k]; if (!h) return; sg.style.display = 'none'; q.blur();
+  if (h.t === 'pdfpart') pickPdfPart(h.w, 'search'); else if (h.t === 'part') selectPart(h.i, true); else selectNet(h.i, true);
+}
 q.addEventListener('input', doSearch); q.addEventListener('focus', doSearch);
 q.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { hi = Math.min(hi + 1, hits.length - 1); mark(); e.preventDefault(); }
@@ -865,12 +901,17 @@ q.addEventListener('blur', () => setTimeout(() => (sg.style.display = 'none'), 1
 document.addEventListener('keydown', (e) => {
   const tag = e.target.tagName;
   if (tag === 'TEXTAREA' && e.key === 'Escape') { e.target.blur(); return; }
-  if (menuOpen && e.key === 'Escape' && (B || S.loaded)) { closeMenu(); return; }
+  if (menuOpen && e.key === 'Escape' && (B || pdfBoard || S.loaded)) { closeMenu(); return; }
   if (e.target === q || tag === 'TEXTAREA' || tag === 'INPUT') return;
   if (e.ctrlKey || e.metaKey || e.altKey) { if ((e.ctrlKey || e.metaKey) && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); $('file').click(); } return; }
   if (e.key === 'o' || e.key === 'O') { menuOpen ? closeMenu() : showMenu(); return; }
   if ((e.key === 's' || e.key === 'S') && S.loaded) { setView({ board: 'split', split: 'schem', schem: 'board' }[viewMode]); return; }
   if ((e.key === 'PageDown' || e.key === 'PageUp') && S.loaded && viewMode !== 'board') { S.gotoPage(S.page + (e.key === 'PageDown' ? 1 : -1)); e.preventDefault(); return; }
+  if (!B && pdfBoard) {
+    if (e.key === '/') { e.preventDefault(); q.focus(); }
+    else if (e.key === 'Escape') pickPdfPart('', 'clear');
+    return;
+  }
   if (!B) return;
   if (e.key === '/') { e.preventDefault(); q.focus(); }
   else if (e.key === 'f' || e.key === 'F') fit();
@@ -946,10 +987,10 @@ async function listRecent() { if (!('indexedDB' in self)) return []; const all =
 // Each record is one file. A board record may name its schematic (pdf: id);
 // the list shows such a pair as one entry and opens both files together.
 const RECENT_GROUPS = 6;
-async function saveRecent(file, { pdf } = {}) {
+async function saveRecent(file, { pdf, kind } = {}) {
   const id = fileId(file);
   const old = await tx('readonly', (st) => req(st.get(id))).catch(() => null);
-  const rec = { id, name: file.name, size: file.size, opened: Date.now(), blob: file, kind: isPdf(file) ? 'pdf' : 'brd' };
+  const rec = { id, name: file.name, size: file.size, opened: Date.now(), blob: file, kind: kind || (isPdf(file) ? 'pdf' : 'brd') };
   // Keep an existing pairing unless a new one is given.
   if (rec.kind === 'brd') rec.pdf = pdf || old?.pdf || null;
   await tx('readwrite', (st) => st.put(rec));
@@ -1027,6 +1068,7 @@ let viewMode = 'board', schemName = '', schemMatch = null;
 const S = createSchematic($('schem'), {
   // Which schematic words are clickable: refdes and named nets on the board.
   link(word) {
+    if (!B && pdfBoard) { const w = pdfBoardWord(word); return w ? { label: `${w} — click to show on the board view` } : null; }
     if (!B) return null;
     const pi = partOfWord(word);
     if (pi >= 0) { const p = B.parts[pi]; return { label: `${p.r} · ${p.d || p.f} — click to show on the board` }; }
@@ -1034,6 +1076,7 @@ const S = createSchematic($('schem'), {
     return null;
   },
   pick(word) {
+    if (!B && pdfBoard) { const w = pdfBoardWord(word); if (w) pickPdfPart(w, 'schem'); return; }
     const pi = partOfWord(word);
     if (pi >= 0) selectPart(pi, viewMode !== 'schem', 'schem');
     else if (netIdx.has(word)) selectNet(netIdx.get(word), viewMode !== 'schem', 'schem');
@@ -1041,7 +1084,7 @@ const S = createSchematic($('schem'), {
   status: (t) => S.setMessage(t),
   indexed() {
     updateSchemMatch();
-    if (sel.part >= 0) showPart(sel.part); else if (sel.net) showNet(sel.net); else if (B) showHome();
+    if (sel.part >= 0) showPart(sel.part); else if (sel.net) showNet(sel.net); else if (pdfSel) showPdfPart(pdfSel); else if (B || pdfBoard) showHome();
     syncSchem(true);
   },
 });
@@ -1073,7 +1116,7 @@ async function openSchematic(file) {
   updateDrop();
   schemName = file.name.replace(/\.pdf$/i, ''); schemMatch = null;
   document.body.classList.add('has-schem');
-  if (viewMode === 'board') setView(B || worker ? 'split' : 'schem');
+  if (viewMode === 'board') setView(B || worker || pdfBoard ? 'split' : 'schem');
   try {
     await S.open(file);
     if (remember()) {
@@ -1122,23 +1165,136 @@ function showInSchem(word, page) {
 
 function schemRow(word) {
   if (!S.loaded || !word) return '';
-  const pages = S.pagesFor(refIdx.has(word) ? partWords(word) : [word]);
+  const pages = S.pagesFor(refIdx.has(word) || (pdfBoard && !B) ? partWords(word) : [word]);
   if (!pages.size) return `<b>Schematic</b><span class="gnd">${S.indexed ? 'not found' : 'indexing…'}</span>`;
   const chips = [...pages].sort((a, b) => a[0] - b[0]).map(([p, n]) => `<a class="chip" data-sw="${esc(word)}" data-sp="${p}" title="Show on schematic page ${p}">p.${p}${n > 1 ? ` ×${n}` : ''}</a>`).join('');
   return `<b>Schematic</b><span class="chips">${chips}</span>`;
 }
 
 function updateSchemMatch() {
+  if (!B && pdfBoard && S.indexed && BP.indexed) {
+    const refs = [...BP.words()].filter((w) => REFDES.test(w));
+    schemMatch = { parts: refs.filter((r) => S.has(r) || partWords(r).length > 1).length, total: refs.length };
+    return;
+  }
   if (!B || !S.indexed) { schemMatch = null; return; }
   let parts = 0; for (const r of refIdx.keys()) if (S.has(r)) parts++;
   schemMatch = { parts, total: refIdx.size };
 }
 function schemSummary() {
   if (!S.loaded) return '';
-  if (!schemMatch) updateSchemMatch();
+  updateSchemMatch();   // cheap; always current (both PDFs may still be indexing)
   const m = schemMatch;
   const warn = m && m.total && m.parts / m.total < 0.5 ? ' <b>Few parts match: is this the schematic for this board?</b>' : '';
   return `<p><b>Schematic:</b> ${esc(schemName)}${m ? ` — ${fmt(m.parts)} of ${fmt(m.total)} parts found in it.${warn} Click a part or net name in the schematic to find it on the board; selecting on the board finds it in the schematic. <kbd>S</kbd> switches views.` : ' — indexing text…'}</p>`;
+}
+
+// ------------------------------------------------------------ boardview PDFs
+
+// A boardview supplied as a PDF (a drawing of each side with part names)
+// opens in a second PDF viewer in the board pane. It has no nets, so it is
+// linked to the schematic by part name only.
+let pdfBoard = null, pdfSel = '';
+const pboardEl = document.createElement('section');
+pboardEl.id = 'pboard'; pboardEl.setAttribute('aria-label', 'Board view (PDF)');
+pboardEl.innerHTML = $('schem').innerHTML;
+pboardEl.querySelector('.sfind').placeholder = 'Find on board view';
+$('stage').append(pboardEl);
+
+// "C5001C5036" -> C5001, C5036
+const splitRefs = (t) => {
+  if (REFDES.test(t) || !/^(?:[A-Z]{1,6}\d{1,6}){2,}$/.test(t)) return null;
+  const out = []; const re = /[A-Z]{1,6}\d{1,6}/g; let m;
+  while ((m = re.exec(t))) out.push([m[0], m.index]);
+  return out;
+};
+const BP = createSchematic(pboardEl, {
+  noun: 'board view',
+  split: splitRefs,
+  link: (word) => (REFDES.test(word) ? { label: `${word} — click to find it in the schematic` } : null),
+  pick: (word) => pickPdfPart(word, 'board'),
+  status: (t) => BP.setMessage(t),
+  indexed() { schemMatch = null; if (pdfSel) showPdfPart(pdfSel); else showHome(); },
+});
+
+// A schematic word that names a part on the board view (sections too: UH2A -> UH2).
+function pdfBoardWord(word) {
+  if (BP.has(word)) return word;
+  const m = /^(.*\d)([A-Z])$/.exec(word);
+  return m && BP.has(m[1]) ? m[1] : '';
+}
+
+async function openPdfBoard(file) {
+  const id = fileId(file);
+  closeMenu();
+  rememberView();
+  let ent = session.find((x) => x.kind === 'brd' && x.id === id);
+  if (!ent) { ent = { id, kind: 'brd', pdfBoard: true, name: file.name, size: file.size, file }; session.push(ent); }
+  if (pendingPair) { ent.pdfId = pendingPair; pendingPair = null; }
+  activeBrd = ent;
+  B = null; sel = { net: 0, part: -1 }; pdfSel = '';
+  pdfBoard = { name: file.name };
+  document.body.classList.remove('loaded'); document.body.classList.add('pdfboard');
+  boardTitle = file.name.replace(/\.pdf$/i, '');
+  $('title').innerHTML = `${esc(boardTitle)} <span>Board view PDF</span>`;
+  document.title = `${boardTitle} · Boardview`;
+  if (viewMode === 'schem') setView('split');
+  const pdf = ent.pdfId && session.find((x) => x.kind === 'pdf' && x.id === ent.pdfId);
+  if (pdf && pdf !== activePdf) openSchematic(pdf.file);
+  else if (!ent.pdfId && S.loaded && viewMode !== 'board') setView('board');   // shown on its own
+  updateDrop();
+  showHome();
+  try {
+    await BP.open(file);
+    requestAnimationFrame(() => BP.relayout());
+    if (remember()) saveRecent(file, { pdf: ent.pdfId, kind: 'brd' }).catch(() => {});
+  } catch (err) {
+    toast(`Could not open the board view: ${err.message || err}`);
+  }
+}
+
+// Select a part by name on a PDF board: mark it in both PDFs, bring it into
+// view where the click did not come from, and show it in the inspector.
+async function pickPdfPart(word, from) {
+  pdfSel = word;
+  if (!word) { BP.setMarks([]); S.loaded && (S.setMarks([]), S.setFind('')); showHome(); return; }
+  const color = '#ff4f8f';
+  BP.setMarks([{ word, color }]);
+  if (from !== 'board') BP.focus([word], { color });
+  showPdfPart(word);
+  if (S.loaded) {
+    const words = partWords(word);
+    S.setMarks(words.map((w) => ({ word: w, color })));
+    S.setFind(word, words);
+    if (from !== 'schem' && viewMode !== 'board') { const at = await S.focus(words, { color }); if (at) S.setFind(word, words, at); }
+  }
+}
+
+function showPdfPart(word) {
+  const pages = BP.pagesFor([word]);
+  const chips = [...pages].sort((a, b) => a[0] - b[0]).map(([p, n]) => `<a class="chip" data-bw="${esc(word)}" data-bp="${p}" title="Show on board view page ${p}">p.${p}${n > 1 ? ` ×${n}` : ''}</a>`).join('');
+  $('info').innerHTML = `<h2><a class="locate" data-bw="${esc(word)}" title="Show ${esc(word)} on the board view">${esc(word)}<span aria-hidden="true"> ⌖</span></a></h2>
+    <div class="sub">Part on a board view PDF (no pins or nets in this format)</div>
+    <div class="kv"><b>Board view</b><span class="chips">${chips || '<span class="gnd">not found</span>'}</span>${schemRow(word)}</div>`;
+}
+$('info').addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-bw]');
+  if (!a) return;
+  e.stopPropagation();
+  BP.focus([a.dataset.bw], { page: +a.dataset.bp || 0, color: '#ff4f8f' });
+}, true);
+
+function pdfSearch() {
+  const s = q.value.trim().toUpperCase(); if (!s) { sg.style.display = 'none'; return; }
+  hits = [];
+  for (const w of BP.words()) {
+    if (!REFDES.test(w)) continue;
+    const u = w.toUpperCase();
+    if (u === s) hits.unshift({ t: 'pdfpart', w, sc: 0 }); else if (u.startsWith(s)) hits.push({ t: 'pdfpart', w, sc: 1 + u.length });
+  }
+  hits.sort((a, b) => a.sc - b.sc); hits = hits.slice(0, 40); hi = 0;
+  sg.innerHTML = hits.map((h, k) => `<div data-k="${k}"><span class="mono">${esc(h.w)}</span><small>board view p.${[...BP.pagesFor([h.w]).keys()].join(', ')}</small></div>`).join('') || '<div><small>No match</small></div>';
+  sg.style.display = 'block'; mark();
 }
 
 // ------------------------------------------------------------ misc
@@ -1162,4 +1318,4 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 
 applyTheme(localStorage.getItem('bv.theme') || systemTheme());
 
-window.__bv = { schem: () => S, openFile, get board() { return B; }, selectNet, selectPart };
+window.__bv = { schem: () => S, bp: () => BP, openFile, get board() { return B; }, selectNet, selectPart };

@@ -9,7 +9,7 @@ The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to We
 ## Using it
 
 1. Open the site (for example `https://paulzaim.github.io/allegro-brd-viewer/`).
-2. Click **Open…** or drop a file anywhere on the page. An 80 MB, 1.8 M-object board opens in about a second.
+2. Click **Open…** or drop a file anywhere on the page (several at once for an ASC set or a board + schematic pair). An 80 MB, 1.8 M-object board opens in about a second.
 3. Navigate:
 
 | | |
@@ -41,6 +41,9 @@ Opening a board on its own shows just that board; the previous board's schematic
 
 * Cadence Allegro **binary** `.brd` files, version 16.0 and later, as far as KiCad's importer supports them. Tested with Allegro 17.2 (Dell LA-H811P) and 16.5 (LA-C361P).
 * **GenCAD 1.4** `.cad` files (`web/gencad.mjs`): board outline, pads and padstacks, shapes, component placement (side, rotation, mirroring), part values, nets, and traces/vias when the file has `$ROUTES`. Many boardview `.cad` files carry only parts, pins and nets; pins without a pad size get one from their spacing. Tested with LA-K411P Rev 1.0 (pins and nets only) and LA-J143P Rev 1.0 (a CAMCAD export with rotated and mirrored parts and vias). `make test` checks placement on any board with vias: pins must sit near vias of their own net.
+
+* **Tebo-ICT ASC** sets (`web/asc.mjs`): pick or drop the `.asc` files together (`Pins.asc` is required; `Parts.asc`, `Format.asc` and `Nails.asc` add rotation and footprint names, the board outline and test points). They are joined into one board, so the file menu, recent files and pairs treat the set as one file. ASC has no pad sizes or copper; pins are sized from their spacing.
+* **Board view PDFs**: a PDF that is a drawing of the board (a few pages made mostly of part names) opens in the board pane in its own PDF viewer. It has no pins or nets, so it is linked to the schematic by part name: click a part in either PDF to find it in the other, and search finds parts on it. The app tells board view PDFs from schematics by their content (or a name containing "boardview").
 
 Text boardview formats that also use `.brd` (Test-Link / BRDOUT) are detected and rejected with a clear message. OpenBoardView's `*.sqlite3` annotation files are not read; this app keeps its own per-net notes.
 
@@ -90,6 +93,8 @@ python3 test/e2e.py path/to/board.brd [--pdf schematic.pdf]   # headless Chromiu
 `make test` cross-checks the geometry buffers against the stats. It also applies any `test/expect-*.json` that matches the board, for example `expect-la-h811p.json`, which checks part, pin, net and via counts and four known pin-to-net pairs. The board itself is never in the repo, so CI only builds. Run the checks locally with your own file.
 
 ## Deploying (GitHub Pages)
+
+`make site` also writes `robots.txt` and `sitemap.xml` (`scripts/seo.mjs`) for `SITE_URL` (default `https://paulzaim.github.io/allegro-brd-viewer/`; `make site SITE_URL=…` for another address). Note that crawlers only read `robots.txt` at the root of a host, so on a GitHub *project* site it takes effect only if the same rules (and the `Sitemap:` line) are also in the user site repository (`<user>.github.io`). The sitemap works from its project path when submitted in Google Search Console / Bing Webmaster Tools.
 
 `.github/workflows/pages.yml` installs emsdk, builds the native CLI as a compile check, builds the site, and deploys `dist/` to Pages on every push to `main`. Pull requests are built but not deployed. To enable it, go to *Settings → Pages → Build and deployment → Source* and choose **GitHub Actions**.
 
