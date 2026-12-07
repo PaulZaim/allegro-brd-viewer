@@ -13,3 +13,6 @@ fills.json
 /dist/
 node_modules/
 __pycache__/
+
+# Test screenshots (they show board data)
+/*.png

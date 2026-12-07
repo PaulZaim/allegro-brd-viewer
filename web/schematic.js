@@ -35,14 +35,21 @@ export const REFDES = /^[A-Z]{1,6}\d{1,6}[A-Z]?$/;
 export async function pdfKind(file) {
   if (/board[ _-]?view|[_ -]bv[_ .-]/i.test(file.name)) return 'board';
   const lib = await loadPdfJs();
-  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useWorkerFetch: true, standardFontDataUrl: PDFJS + 'standard_fonts/', cMapUrl: PDFJS + 'cmaps/', cMapPacked: true }).promise;
+  const task = lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), useWorkerFetch: true, standardFontDataUrl: PDFJS + 'standard_fonts/', cMapUrl: PDFJS + 'cmaps/', cMapPacked: true });
   try {
+    const doc = await task.promise;
     if (doc.numPages > 6) return 'schematic';
     const page = await doc.getPage(1);
     const words = (await page.getTextContent()).items.flatMap((it) => it.str.split(/\s+/)).filter(Boolean);
     const ref = words.filter((w) => REFDES.test(w) || /^(?:[A-Z]{1,6}\d{1,6}){2,}$/.test(w)).length;
     return words.length >= 150 && ref / words.length > 0.5 ? 'board' : 'schematic';
-  } finally { doc.destroy(); }
+  } finally { destroyPdf(task); }
+}
+
+// pdf.js frees a document through its loading task (newer builds have no
+// PDFDocumentProxy.destroy); never let freeing it throw.
+function destroyPdf(task) {
+  try { task?.destroy?.()?.catch?.(() => {}); } catch { /* already gone */ }
 }
 
 export function createSchematic(root, hooks) {
@@ -51,7 +58,7 @@ export function createSchematic(root, hooks) {
   const pageSel = $('.spage'), findIn = $('.sfind'), findN = $('.sfindn');
   const octx = ov.getContext('2d');
 
-  let doc = null, pages = [], index = new Map(), cur = 1;
+  let doc = null, docTask = null, pages = [], index = new Map(), cur = 1;
   let vs = { s: 1, x: 0, y: 0 };       // CSS px per page unit, page origin on screen
   let rendered = null;                  // view the canvas currently shows
   let renderTask = null, renderTimer = 0, W = 0, H = 0, DPR = 1, gen = 0;
@@ -60,11 +67,18 @@ export function createSchematic(root, hooks) {
 
   // ------------------------------------------------------------ loading
 
+  // A newer open() (or close) frees this document mid-load: pdf.js then throws
+  // ("Transport destroyed"); that is expected, not an error to report.
   async function open(file) {
+    const myGen = gen + 1;   // close() below bumps gen; anything later bumps it again
+    try { return await openInner(file); } catch (e) { if (myGen !== gen) return; throw e; }
+  }
+
+  async function openInner(file) {
     // Drop the previous document (and its word index) right away, so nothing
     // reads a stale index while the new one loads.
-    const myGen = ++gen;
     close();
+    const myGen = gen;
     const lib = await loadPdfJs();
     if (myGen !== gen) return;
     hooks.status?.(`Opening ${hooks.noun || 'schematic'}…`);
@@ -78,8 +92,11 @@ export function createSchematic(root, hooks) {
       iccUrl: PDFJS + 'iccs/',
       useWorkerFetch: true,
     });
-    doc = await task.promise;
-    if (myGen !== gen) return;
+    docTask = task;
+    let d;
+    try { d = await task.promise; } catch (e) { if (myGen !== gen) return; throw e; }   // replaced by a newer open
+    if (myGen !== gen) { destroyPdf(task); return; }
+    doc = d;
     pages = [];
     for (let p = 1; p <= doc.numPages; p++) pages[p] = { w: 0, h: 0, words: null };
     pageSel.innerHTML = Array.from({ length: doc.numPages }, (_, i) => `<option value="${i + 1}">${i + 1} / ${doc.numPages}</option>`).join('');
@@ -90,9 +107,10 @@ export function createSchematic(root, hooks) {
   }
 
   function close() {
+    gen++;   // abandons any open() still loading
     if (renderTask) renderTask.cancel();
-    if (doc) doc.destroy();
-    doc = null; pages = []; index = new Map(); marks = []; hits = []; hitAt = -1; rendered = null;
+    destroyPdf(docTask);
+    doc = null; docTask = null; pages = []; index = new Map(); marks = []; hits = []; hitAt = -1; rendered = null;
     root.classList.remove('has-doc');
     findN.textContent = '';
   }
