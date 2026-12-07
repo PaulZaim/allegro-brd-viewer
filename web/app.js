@@ -29,7 +29,7 @@ const UNIT_MM = 0.000254;      // coordinates are 0.01 mil
 const GC = 4000;               // hit-test grid cell, 40 mil
 
 // Board state (reset on every open)
-let B = null, F = null, side = 0, sel = { net: 0, part: -1 }, view = { s: 1, cx: 0, cy: 0 }, DPR = 1, W = 0, H = 0;
+let B = null, F = null, side = 0, sel = { net: 0, part: -1 }, view = { s: 1, cx: 0, cy: 0, r: 0 }, DPR = 1, W = 0, H = 0;
 let show = { pours: true, tracks: true, vias: true, ghost: true, lay: new Set([0]) };
 let netPins = [], trkPath = [], pourPath = [], viaPath = null, partBox = [], grid = new Map(), netName = [];
 let netGeom = null;            // cached geometry of the selected net
@@ -291,6 +291,7 @@ function loadBoard(json, bufs, fileName) {
   if (viewMode === 'schem') setView('split');
   menuOpen = false; updateDrop();
   resize();
+  view.r = 0;
   fit();
   showHome();
   syncSchem(false);
@@ -425,9 +426,29 @@ function syncLayers() { document.querySelectorAll('#layerPop [data-l]').forEach(
 
 function resize() { DPR = window.devicePixelRatio || 1; W = stage.clientWidth; H = stage.clientHeight; cv.width = W * DPR; cv.height = H * DPR; draw(); }
 const M = () => (side ? -1 : 1);
-function setT() { const a = view.s * M() * DPR, d = -view.s * DPR; ctx.setTransform(a, 0, 0, d, (W * DPR) / 2 - a * view.cx, (H * DPR) / 2 - d * view.cy); }
-const toScr = (x, y) => [W / 2 + view.s * M() * (x - view.cx), H / 2 - view.s * (y - view.cy)];
-const toBrd = (sx, sy) => [view.cx + (sx - W / 2) / (view.s * M()), view.cy - (sy - H / 2) / view.s];
+// Board -> screen is screen = centre + A·(board - view centre), where A
+// scales (and mirrors x on the bottom side, flips y), then turns the picture
+// view.r quarter turns clockwise.
+function viewMatrix() {
+  const a = view.s * M(), d = -view.s;   // before rotation: [a 0; 0 d]
+  switch (view.r & 3) {
+    case 1: return [0, -d, a, 0];         // (u, v) -> (-v, u)
+    case 2: return [-a, 0, 0, -d];
+    case 3: return [0, d, -a, 0];         // (u, v) -> (v, -u)
+    default: return [a, 0, 0, d];
+  }
+}
+function setT() {
+  const [a, c, b, d] = viewMatrix(), k = DPR;   // rows: [a c; b d]
+  ctx.setTransform(a * k, b * k, c * k, d * k, (W * k) / 2 - k * (a * view.cx + c * view.cy), (H * k) / 2 - k * (b * view.cx + d * view.cy));
+}
+const toScr = (x, y) => { const [a, c, b, d] = viewMatrix(), dx = x - view.cx, dy = y - view.cy; return [W / 2 + a * dx + c * dy, H / 2 + b * dx + d * dy]; };
+const toBrd = (sx, sy) => {
+  const [a, c, b, d] = viewMatrix(), u = sx - W / 2, v = sy - H / 2, det = a * d - b * c;
+  return [view.cx + (d * u - c * v) / det, view.cy + (a * v - b * u) / det];
+};
+// Turn the board view a quarter turn clockwise, keeping the centre.
+function rotateView() { if (!B) return; view.r = ((view.r || 0) + 1) & 3; draw(); }
 
 function boardBounds() {
   let x0 = 1e12, y0 = 1e12, x1 = -1e12, y1 = -1e12;
@@ -440,7 +461,8 @@ function boardBounds() {
 function fit() {
   if (!B) return;
   const [x0, y0, x1, y1] = boardBounds();
-  view.cx = (x0 + x1) / 2; view.cy = (y0 + y1) / 2; view.s = Math.min(W / (x1 - x0), H / (y1 - y0)) * 0.94; draw();
+  const odd = view.r & 1, bw = odd ? y1 - y0 : x1 - x0, bh = odd ? x1 - x0 : y1 - y0;
+  view.cx = (x0 + x1) / 2; view.cy = (y0 + y1) / 2; view.s = Math.min(W / bw, H / bh) * 0.94; draw();
 }
 const WHEEL_ZOOM = Math.log(1.45) / 100;
 const clampScale = (s) => Math.min(Math.max(s, 1e-5), 0.6);
@@ -463,6 +485,7 @@ function zoomBy(factor, sx = W / 2, sy = H / 2) {
 $('zoomIn').onclick = () => zoomBy(2);
 $('zoomOut').onclick = () => zoomBy(0.5);
 $('zoomFit').onclick = () => fit();
+$('rotateBtn').onclick = () => rotateView();
 
 // Light / dark theme: follows the system until the user picks one.
 const systemTheme = () => (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
@@ -478,7 +501,10 @@ function applyTheme(t) {
 }
 $('themeBtn').onclick = () => { const t = theme === 'dark' ? 'light' : 'dark'; try { localStorage.setItem('bv.theme', t); } catch {} applyTheme(t); };
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (!localStorage.getItem('bv.theme')) applyTheme(systemTheme()); });
-function zoomTo(b, pad = 4) { view.cx = (b[0] + b[2]) / 2; view.cy = (b[1] + b[3]) / 2; view.s = Math.min(W / Math.max(b[2] - b[0], 3000), H / Math.max(b[3] - b[1], 3000)) / pad; draw(); }
+function zoomTo(b, pad = 4) {
+  const odd = view.r & 1, bw = Math.max(b[2] - b[0], 3000), bh = Math.max(b[3] - b[1], 3000);
+  view.cx = (b[0] + b[2]) / 2; view.cy = (b[1] + b[3]) / 2; view.s = Math.min(W / (odd ? bh : bw), H / (odd ? bw : bh)) / pad; draw();
+}
 
 function pinPath(q, path) {
   const w = q[4], h = q[5], x = q[2] - w / 2, y = q[3] - h / 2;
@@ -526,7 +552,7 @@ function buildSidePaths() {
 }
 
 const staticKey = () => `${theme}|${loadGen}|${side}|${[...show.lay].sort().join(',')}|${+show.pours}${+show.tracks}${+show.vias}${+show.ghost}`;
-const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${W}x${H}@${DPR}`;
+const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${W}x${H}@${DPR}|r${view.r}`;
 
 // Static scene in board coordinates. g's transform maps board units to
 // device pixels; px = board units per CSS pixel; viaScale = CSS px per unit.
@@ -603,9 +629,9 @@ function clearCanvas() { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = C.b
 
 // Draw the last full frame moved/scaled to the current view.
 function drawSnapshot() {
-  const k = view.s / snap.s, m = M();
-  const tx = (W / 2) * (1 - k) + view.s * m * (snap.cx - view.cx);
-  const ty = (H / 2) * (1 - k) - view.s * (snap.cy - view.cy);
+  const k = view.s / snap.s, [a, c, b, d] = viewMatrix(), ex = snap.cx - view.cx, ey = snap.cy - view.cy;
+  const tx = (W / 2) * (1 - k) + a * ex + c * ey;
+  const ty = (H / 2) * (1 - k) + b * ex + d * ey;
   clearCanvas();
   ctx.setTransform(k, 0, 0, k, tx * DPR, ty * DPR);
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'low';
@@ -683,7 +709,7 @@ function render() {
 // Screen rectangles of the part names drawn in the last full frame. A click
 // on a name selects that part, even over a large pad, via or pour under it.
 let labelHits = { key: '', rects: [] };
-const labelKey = () => `${view.s}|${view.cx}|${view.cy}|${side}|${W}x${H}`;
+const labelKey = () => `${view.s}|${view.cx}|${view.cy}|${side}|${view.r}|${W}x${H}`;
 function labelAt(sx, sy) {
   if (labelHits.key !== labelKey()) return -1;
   let best = -1, area = Infinity;
@@ -703,7 +729,7 @@ function labels() {
   let n = 0;
   B.parts.forEach((p, pi) => {
     if (p.s !== side || n > 700) return; const b = partBox[pi]; if (b[2] < X0 || b[0] > X1 || b[3] < Y0 || b[1] > Y1) return;
-    const w = (b[2] - b[0]) * view.s, h = (b[3] - b[1]) * view.s; if (w < 22 && h < 22) return;
+    const bw = (b[2] - b[0]) * view.s, bh = (b[3] - b[1]) * view.s, w = view.r & 1 ? bh : bw, h = view.r & 1 ? bw : bh; if (w < 22 && h < 22) return;
     const [sx, sy] = toScr((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), fs = Math.max(9, Math.min(22, (Math.min(w, h * 2.2) / Math.max(3, p.r.length)) * 1.5));
     ctx.font = `600 ${fs}px "IBM Plex Mono",monospace`; ctx.fillStyle = pi === sel.part ? C.labelSel : C.label; ctx.globalAlpha = 0.85; ctx.fillText(p.r, sx, sy); n++;
     const tw = ctx.measureText(p.r).width / 2 + 4, th = fs / 2 + 3;
@@ -872,7 +898,7 @@ stage.addEventListener('pointermove', (e) => {
   const [x, y] = toBrd(e.offsetX, e.offsetY); $('coord').textContent = `${mmOf(x).toFixed(2)}, ${mmOf(y).toFixed(2)} mm`;
   if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.offsetX, e.offsetY]);
   if (drag && pts.size === 2 && drag.pd) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); view.s = (drag.ps * d) / drag.pd; const [mx, my] = toBrd((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); view.cx += drag.mid[0] - mx; view.cy += drag.mid[1] - my; moved = true; interacting(); draw(); return; }
-  if (drag && pts.size === 1) { const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) moved = true; if (moved) { view.cx = drag.cx - dx / (view.s * M()); view.cy = drag.cy + dy / view.s; interacting(); draw(); } return; }
+  if (drag && pts.size === 1) { const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y; if (Math.abs(dx) + Math.abs(dy) > 3) moved = true; if (moved) { const [ax, ay] = toBrd(W / 2, H / 2), [bx, by] = toBrd(W / 2 + dx, H / 2 + dy); view.cx = drag.cx - (bx - ax); view.cy = drag.cy - (by - ay); interacting(); draw(); } return; }
   if (measure.on && measure.a && !measure.b) { measure.hover = snapPoint(e.offsetX, e.offsetY); draw(); }
   const it = hit(e.offsetX, e.offsetY), tip = $('tip');
   if (!it) { tip.style.display = 'none'; return; }
@@ -958,6 +984,7 @@ document.addEventListener('keydown', (e) => {
   if (!B) return;
   if (e.key === '/') { e.preventDefault(); q.focus(); }
   else if (e.key === 'f' || e.key === 'F') fit();
+  else if (e.key === 'r' || e.key === 'R') rotateView();
   else if (e.key === 'b' || e.key === 'B') setSide(1 - side);
   else if (e.key === 'm' || e.key === 'M') toggleMeasure();
   else if (e.key === '+' || e.key === '=') zoomBy(2);
