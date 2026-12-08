@@ -13,6 +13,7 @@ import { parseBrd } from './parse-core.mjs';
 import { looksLikeGenCAD, parseGenCAD } from './gencad.mjs';
 import { looksLikeASC, parseASC } from './asc.mjs';
 import { looksLikeXZZ, parseXZZ } from './xzz.mjs';
+import { looksLikeBVR, parseBVR } from './bvr.mjs';
 import { parseKeyHex } from './des.mjs';
 
 const looksLikeText = (b) => {
@@ -42,6 +43,12 @@ self.onmessage = async (e) => {
 
     if (looksLikeText(bytes)) {
       const text = new TextDecoder('utf-8').decode(bytes);
+      if (looksLikeBVR(text)) {
+        const t0 = performance.now();
+        const { json, bufs } = parseBVR(text);
+        self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
+        return;
+      }
       if (looksLikeASC(text)) {
         const t0 = performance.now();
         const { json, bufs } = parseASC(text);
@@ -54,7 +61,7 @@ self.onmessage = async (e) => {
         self.postMessage({ type: 'done', json, bufs, ms: performance.now() - t0, heapBytes: 0 }, bufs.map((b) => b.buffer));
         return;
       }
-      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd, GenCAD .cad, Tebo-ICT .asc sets, XZZ .pcb and board view PDFs.');
+      throw new Error('This is a text file in a boardview format that is not supported yet (for example Test-Link/BRDOUT .brd). Supported: Cadence Allegro binary .brd, GenCAD .cad, Tebo-ICT .asc sets, XZZ .pcb, OpenBoardView .bvr and board view PDFs.');
     }
 
     const t0 = performance.now();

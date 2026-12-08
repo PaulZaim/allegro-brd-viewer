@@ -4,6 +4,7 @@
 *.[cC][aA][dD]
 *.[aA][sS][cC]
 *.[pP][cC][bB]
+*.[bB][vV][rR]
 *.sqlite3
 board.json
 fills.json

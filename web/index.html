@@ -7,7 +7,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Boardview · local .brd / .cad viewer</title>
-<meta name="description" content="Open Cadence Allegro .brd, GenCAD .cad, Tebo-ICT .asc and XZZ .pcb boardviews, with their schematics, in your browser. Parsed locally; files never leave your device.">
+<meta name="description" content="Open Cadence Allegro .brd, GenCAD .cad, Tebo-ICT .asc, XZZ .pcb and OpenBoardView .bvr boardviews, with their schematics, in your browser. Parsed locally; files never leave your device.">
 <link rel="canonical" href="https://paulzaim.github.io/allegro-brd-viewer/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
@@ -198,8 +198,8 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
         <div id="openView">
           <h2 id="menuTitle">Open a boardview</h2>
           <div class="session" id="session"></div>
-          <p>Drop a boardview anywhere on this page: Allegro <span class="mono">.brd</span>, GenCAD <span class="mono">.cad</span>, a set of Tebo-ICT <span class="mono">.asc</span> files, XZZ <span class="mono">.pcb</span>, or a board view PDF. Add its schematic PDF if you have it. Or</p>
-          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.cad,.asc,.pcb,.pdf,application/pdf,application/octet-stream" multiple></label>
+          <p>Drop a boardview anywhere on this page: Allegro <span class="mono">.brd</span>, GenCAD <span class="mono">.cad</span>, a set of Tebo-ICT <span class="mono">.asc</span> files, XZZ <span class="mono">.pcb</span>, OpenBoardView <span class="mono">.bvr</span>, or a board view PDF. Add its schematic PDF if you have it. Or</p>
+          <label class="pick">Choose file…<input type="file" id="file" accept=".brd,.cad,.asc,.pcb,.bvr,.pdf,application/pdf,application/octet-stream" multiple></label>
           <p class="lock">Files are read and parsed in this browser tab. They are never uploaded.</p>
           <label class="remember"><input type="checkbox" id="remember"> Keep recent files on this device</label>
           <div class="recent" id="recent"></div>

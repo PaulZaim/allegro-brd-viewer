@@ -27,7 +27,7 @@ jobs:
 
       - name: Refuse board data
         run: |
-          if git ls-files | grep -Ei '\.(brd|cad|asc|pcb|pdf|sqlite3)$|(^|/)(board|fills)\.json$|^[^/]+\.png$'; then
+          if git ls-files | grep -Ei '\.(brd|cad|asc|pcb|bvr|pdf|sqlite3)$|(^|/)(board|fills)\.json$|^[^/]+\.png$'; then
             echo "::error::Board files, schematics or exported board data are tracked. Remove them from git."
             exit 1
           fi

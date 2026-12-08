@@ -13,6 +13,7 @@ import { parseBrd } from '../web/parse-core.mjs';
 import { looksLikeGenCAD, parseGenCAD } from '../web/gencad.mjs';
 import { bundleASC, parseASC } from '../web/asc.mjs';
 import { looksLikeXZZ, parseXZZ } from '../web/xzz.mjs';
+import { looksLikeBVR, parseBVR } from '../web/bvr.mjs';
 import { parseKeyHex } from '../web/des.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ const text = bytes.subarray(0, 2000).toString('latin1');
 const { json, bufs, heapBytes = 0 } = ascPaths.length
   ? parseASC(bundleASC(await Promise.all(ascPaths.map(async (p) => [path.basename(p), await readFile(p, 'latin1')]))))
   : looksLikeXZZ(bytes) ? parseXZZ(bytes, parseKeyHex(process.env.XZZ_KEY))   // key from the environment, never stored
+  : looksLikeBVR(text) ? parseBVR(bytes.toString('latin1'))
   : looksLikeGenCAD(text)
   ? parseGenCAD(bytes.toString('utf8'))
   : await parseBrd(createBrdParser, bytes, (phase, done, max) => {
