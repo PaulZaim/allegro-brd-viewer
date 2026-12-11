@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Tebo-ICT ASC boardview reader (Pins.asc, Parts.asc, Format.asc, Nets.asc,
-// Nails.asc). Produces the same { json, bufs } as the other readers.
+// Tebo-ICT and VayoPro-Test Expert ASC boardview reader (Pins.asc, Parts.asc,
+// Format.asc, Nets.asc, Nails.asc). The two exporters write the same columns;
+// VayoPro leaves out the section titles, so its files are told apart by
+// their column headers. Produces the same { json, bufs } as the other readers.
 //
 // The set comes as separate text files; the app joins the ones picked
 // together into one "bundle" (see bundleASC) so it behaves like a single
@@ -18,7 +20,8 @@ const SEP = '\n\u0001ASC-FILE ';
 
 export function looksLikeASC(text) {
   const head = text.slice(0, 600);
-  return head.startsWith(SEP.slice(1)) || /Tebo-ICT/.test(head) && /(Part Pins List|Parts List|Board Outline|Net Listing|Test Fixture Nails)/.test(head);
+  return head.startsWith(SEP.slice(1)) || /Tebo-ICT/.test(head) && /(Part Pins List|Parts List|Board Outline|Net Listing|Test Fixture Nails)/.test(head)
+    || /VayoPro/.test(head) && !!sectionOf(head);
 }
 
 // Join the texts of several .asc files into one bundle text.
@@ -28,7 +31,7 @@ export function bundleASC(files) {
 
 // A name for the bundle: the job name in the files' first line.
 export function ascBoardName(text) {
-  const m = /^\s*(\S+)\s+Tebo-ICT/m.exec(text);
+  const m = /^\s*(\S+)\s+Tebo-ICT/m.exec(text) || /^\s*JOBNAME:\s*(\S+)/m.exec(text);
   return m ? m[1] : 'ASC boardview';
 }
 
@@ -37,10 +40,23 @@ function sections(text) {
   const chunks = text.includes('\u0001ASC-FILE ') ? text.split('\u0001ASC-FILE ').filter(Boolean) : [text];
   const out = {};
   for (const c of chunks) {
-    const title = (/^[ \t]*(Part Pins List|Parts List|Board Outline Contour|Net Listing|Test Fixture Nails)/m.exec(c) || [])[1];
+    const title = sectionOf(c);
     if (title) out[title] = c;
   }
   return out;
+}
+
+// Which file of the set a text is: by its title (Tebo-ICT), or else by its
+// column header (VayoPro writes no titles).
+function sectionOf(c) {
+  const head = c.slice(0, 1500);
+  const title = (/^[ \t]*(Part Pins List|Parts List|Board Outline Contour|Net Listing|Test Fixture Nails)/m.exec(head) || [])[1];
+  if (title) return title;
+  if (/^\s*Pin\s+Name\s+X\s+Y\s+Layer\s+Net/m.test(head)) return 'Part Pins List';
+  if (/^\s*Part\s+X\s+Y\s+Rot\b/m.test(head)) return 'Parts List';
+  if (/^\s*Nail\s+X\s+Y\s+Type/m.test(head)) return 'Test Fixture Nails';
+  if (/^\s*X\s+Y\s+R(adius)?\s*$/m.test(head)) return 'Board Outline Contour';
+  return '';
 }
 
 function unitScale(text) {
@@ -60,7 +76,7 @@ export function parseASC(text) {
   const info = new Map();
   if (sec['Parts List']) {
     for (const line of sec['Parts List'].split(/\r?\n/)) {
-      const m = /^(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\S+\s+\((T|B)\)\s+'([^']*)',\s*'([^']*)'/.exec(line);
+      const m = /^(\S+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\S+\s+\((T|B)\)\s+'([^']*)'\s*,\s*'([^']*)'/.exec(line);
       if (m) info.set(m[1], { rot: +m[4], device: m[6], outline: m[7] });
     }
   }
@@ -119,14 +135,14 @@ export function parseASC(text) {
   const vias = [];
   if (sec['Test Fixture Nails']) {
     for (const line of sec['Test Fixture Nails'].split(/\r?\n/)) {
-      const m = /^\$\S+\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\d+\s+\S+\s+\((T|B)\)\s+#\d+\s+(\S+)/.exec(line);
+      const m = /^\$\S+\s+(-?[\d.]+)\s+(-?[\d.]+)\s+\S+\s+\S+\s+\((T|B)\)\s+#\d+\s+(\S+)/.exec(line);
       if (m) vias.push(S(+m[1]), S(+m[2]), S(40 * mil), 0, netOf.get(m[4]) || 0);
     }
   }
 
   const layers = ['TOP', 'BOTTOM'];
   const meta = {
-    format: 1, unit: 0.01, source: 'Tebo-ICT ASC', allegro: '', sourceUnitMm: 25.4 / (OUT_PER_INCH / unit),
+    format: 1, unit: 0.01, source: /VayoPro/.test(pinsText.slice(0, 300)) ? 'VayoPro ASC' : 'Tebo-ICT ASC', allegro: '', sourceUnitMm: 25.4 / (OUT_PER_INCH / unit),
     layers, nets, outline, parts: out,
     bufs: { vias: 0, tracks: [1, 2], fills: [3, 4] },
     stats: { objects: parts.length, parts: out.length, pins: nPins, nets: nets.length, vias: vias.length / 5, trackSegments: 0, pours: 0, droppedItems: 0, testPoints: vias.length / 5 },
