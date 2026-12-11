@@ -227,6 +227,23 @@ export function parseGenCAD(text, onProgress = () => {}) {
     nPins += pins.length;
   }
 
+  // Some converted files (e.g. "Convert PCB ACE ASC HTML FZ TO CAD") keep
+  // the y-down coordinates of the format they came from, so the whole board
+  // comes out mirrored. Seen from above, a top-side IC numbers its pins
+  // counter-clockwise; if most top-side ICs run clockwise (and bottom-side
+  // ones counter-clockwise), flip y throughout.
+  const flipY = looksMirrored(parts);
+  if (flipY) {
+    for (const p of parts) {
+      p.y = -p.y; p.a = (360 - p.a) % 360;
+      for (let i = 1; i < p.o.length; i += 2) p.o[i] = -p.o[i];
+      for (const q of p.p) q[3] = -q[3];
+    }
+    for (const s of outline) { s[1] = -s[1]; s[3] = -s[3]; }
+    for (const [, s] of routeSegs) { s[1] = -s[1]; s[3] = -s[3]; }
+    for (const v of vias) v[1] = -v[1];
+  }
+
   // ------------------------------------------------------------ copper
   // Layers: TOP first, BOTTOM last, inner layers in between in file order.
   if (!layerIdx.has('TOP')) layerOf('TOP');
@@ -246,8 +263,37 @@ export function parseGenCAD(text, onProgress = () => {}) {
     outline: outline.flatMap((s) => [S(s[0]), S(s[1]), S(s[2]), S(s[3])]),
     parts,
     bufs: { vias: 0, tracks: order.map((_, i) => 1 + i), fills: order.map((_, i) => 1 + L + i) },
-    stats: { objects: lines.length, parts: parts.length, pins: nPins, nets: nets.length, vias: vias.length, trackSegments: routeSegs.length, pours: 0, droppedItems: 0 },
+    stats: { objects: lines.length, parts: parts.length, pins: nPins, nets: nets.length, vias: vias.length, trackSegments: routeSegs.length, pours: 0, droppedItems: 0, ...(flipY ? { mirrorFixed: true } : {}) },
   };
   const bufs = [Int32Array.from(viaBuf), ...tracks.map((t) => Int32Array.from(t)), ...order.map(() => new Int32Array(0))];
   return { json: JSON.stringify(meta), bufs };
+}
+
+// Pin-numbering direction of ring-shaped ICs (pins 1..n going round the
+// part): +1 counter-clockwise, -1 clockwise, 0 not a ring.
+function ringTurn(p) {
+  const pins = p.p.filter((q) => /^\d+$/.test(q[0])).sort((a, b) => a[0] - b[0]);
+  if (pins.length < 8 || pins.length > 200) return 0;
+  let cx = 0, cy = 0;
+  for (const q of pins) { cx += q[2]; cy += q[3]; }
+  cx /= pins.length; cy /= pins.length;
+  let turn = 0;
+  for (let i = 0; i + 1 < pins.length; i++) {
+    let d = Math.atan2(pins[i + 1][3] - cy, pins[i + 1][2] - cx) - Math.atan2(pins[i][3] - cy, pins[i][2] - cx);
+    while (d > Math.PI) d -= 2 * Math.PI;
+    while (d < -Math.PI) d += 2 * Math.PI;
+    turn += d;
+  }
+  return turn > 5 ? 1 : turn < -5 ? -1 : 0;
+}
+
+function looksMirrored(parts) {
+  let right = 0, wrong = 0;
+  for (const p of parts) {
+    if (!/^P?U/i.test(p.r)) continue;
+    const t = ringTurn(p);
+    if (!t) continue;
+    if ((t > 0) === !p.s) right++; else wrong++;
+  }
+  return wrong >= 6 && wrong >= 4 * right;
 }
