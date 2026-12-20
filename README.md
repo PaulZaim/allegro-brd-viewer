@@ -16,8 +16,9 @@ The parser is [KiCad](https://www.kicad.org/)'s Allegro importer, compiled to We
 |---|---|
 | Pan / zoom | drag · mouse wheel · pinch · the + / − / fit buttons at the bottom right |
 | Select | click a pin, via or trace for its net (all layers); click a part body or its name label for its pin/net table (the name always selects the part, even over a big ground pad). Click the part or net name at the top of the right panel to jump to it on the board, switching sides if needed |
+| Back | the ‹ button left of the search box, `Backspace`, `Alt`+`←` or the mouse's back button returns to the previously selected part or net (and the one before that, …) |
 | Open… / `O` | the file menu: switch between the boards and schematics already open in this tab (instantly, keeping each board's side and zoom; a board's schematic comes along), choose new files, or recent files. `Esc` goes back to the board |
-| Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` file menu · `S` board/split/schematic · `PgUp`/`PgDn` schematic page · `Esc` clear |
+| Keys | `B` flip side · `F` fit · `+`/`−` zoom · `/` search · `M` measure · `O` file menu · `S` board/split/schematic · `PgUp`/`PgDn` schematic page · `Esc` clear · `Backspace` back |
 | Theme | ☀/☾ button at the top right; follows the system setting until you pick one |
 | Layers menu | pours, traces, vias, ghost of the other side, per copper layer |
 
@@ -27,6 +28,7 @@ The bottom side is shown mirrored, as if you had flipped the board over.
 - Selecting a part or net on the board jumps the schematic to the sheet where it appears and highlights it (pink for parts, cyan for nets). The right panel lists every page it is on; click a page chip to go there. Multi-section symbols such as `UH2A`, `UH2B` count as `UH2`.
 - In the schematic, part and net names that exist on the board are clickable: hovering shows what it is, clicking selects it on the board and jumps there.
 - Scroll the schematic like a document (mouse wheel or two fingers; Shift+wheel scrolls sideways); keep scrolling past the end of a page to turn to the next one. Ctrl/Cmd + wheel, pinch or the +/− buttons zoom. Find in schematic searches all text (Enter / Shift+Enter or the ‹ › buttons for next / previous). Selecting a part or net on the board puts it in the find box with its exact occurrences (including symbol sections such as `UH2A`), so ‹ › steps through every place it appears. `PgUp`/`PgDn` change page. The schematic always stays black-on-white, also in dark mode.
+- Copy text from the schematic (part numbers, values, net names): double-click a word, long-press it on a touch screen, or Shift+drag a box around several. The selection turns blue and is copied to the clipboard straight away; `Ctrl`/`Cmd`+`C` copies it again. Board view PDFs work the same way.
 - The board summary says how many of the board's parts were found in the schematic, so a mismatched PDF is easy to spot.
 
 This needs a schematic with real text (most vendor PDFs); a scanned image has nothing to link.

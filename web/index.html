@@ -46,6 +46,8 @@ header h1 span{color:var(--mute);font-weight:400}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .tb{border:1px solid var(--line);background:none;border-radius:8px;height:38px;padding:0 12px;cursor:pointer;white-space:nowrap}
 .tb.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tb:disabled{opacity:.4;cursor:default}
+#backBtn{padding:0 10px;display:inline-flex;align-items:center}
 .tb[aria-pressed=true]{background:color-mix(in srgb,var(--hi) 22%,transparent);border-color:var(--hi)}
 details.layers{position:relative}
 details.layers summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:8px;height:38px;display:flex;align-items:center;padding:0 12px}
@@ -181,6 +183,7 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
 <header>
   <h1 id="title">Boardview <span>local .brd viewer</span></h1>
   <button class="tb primary" id="openBtn" title="Open boards and schematics, or switch between them (O)">Open…</button>
+  <button class="tb needs-board" id="backBtn" disabled title="Back to the previous part or net (Backspace)" aria-label="Back to the previous part or net"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
   <div class="search needs-board"><input id="q" type="search" placeholder="Part or net — U1, GND, PLTRST…" autocomplete="off" spellcheck="false" aria-label="Search parts and nets"><div id="sugg" role="listbox"></div></div>
   <div class="seg needs-board" role="group" aria-label="Board side"><button id="sTop" aria-pressed="true">Top</button><button id="sBot" aria-pressed="false">Bottom</button></div>
   <details class="layers needs-board"><summary>Layers</summary><div class="pop" id="layerPop"></div></details>
@@ -246,7 +249,7 @@ body[data-view=schem] main{grid-template-rows:minmax(0,1fr) 30vh}aside{border-le
     <div class="empty">
       <h2>Inspector</h2>
       <p>Click a pin, via or trace to light up its net on both sides. Click a part body to list its pins. Search finds parts and nets.</p>
-      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>O</kbd> open / switch files · <kbd>S</kbd> board/split/schematic · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> schematic page · <kbd>Esc</kbd> clear</p>
+      <p><kbd>drag</kbd> pan · <kbd>wheel</kbd>/pinch zoom · <kbd>B</kbd> flip side · <kbd>F</kbd> fit · <kbd>/</kbd> search · <kbd>M</kbd> measure · <kbd>+</kbd>/<kbd>−</kbd> zoom · <kbd>O</kbd> open / switch files · <kbd>S</kbd> board/split/schematic · <kbd>PgUp</kbd>/<kbd>PgDn</kbd> schematic page · <kbd>Esc</kbd> clear · <kbd>Backspace</kbd> back to the previous part or net · double-click or <kbd>Shift</kbd>+drag schematic text to copy it</p>
       <div id="boardInfo"></div>
     </div>
   </aside>

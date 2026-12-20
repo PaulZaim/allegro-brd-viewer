@@ -272,7 +272,7 @@ function loadBoard(json, bufs, fileName) {
   boardId = hashString(json);
   notes = loadNotes();
 
-  side = 0; sel = { net: 0, part: -1 }; netGeom = null; measure = { on: false, a: null, b: null };
+  side = 0; sel = { net: 0, part: -1 }; hist = []; updateBack(); netGeom = null; measure = { on: false, a: null, b: null };
   loadGen++; sceneCache.clear(); snap = null;
   show = { pours: true, tracks: true, vias: true, ghost: true, lay: new Set([0]) };
   syncMeasureBtn();
@@ -795,7 +795,35 @@ function hit(sx, sy) {
 }
 const netOf = (it) => (it.t === 'pin' ? B.parts[it.pi].p[it.qi][1] : it.t === 'via' ? B.vias[it.i + 4] : it.t === 'trk' ? B.tracks[it.li][it.i + 5] : 0);
 
+// Back: the parts and nets selected before this one (newest last).
+let hist = [], restoring = false;
+const selKey = (x) => (x.part >= 0 ? `p${x.part}` : x.net ? `n${x.net}` : '');
+function pushHistory(next) {
+  if (restoring || !selKey(sel) || selKey(sel) === selKey(next)) return;
+  if (hist.length && selKey(hist[hist.length - 1]) === selKey(sel)) return;
+  hist.push({ ...sel });
+  if (hist.length > 100) hist.shift();
+  updateBack();
+}
+function updateBack() {
+  const b = $('backBtn'); if (!b) return;
+  const prev = hist[hist.length - 1];
+  b.disabled = !prev;
+  b.title = prev ? `Back to ${prev.part >= 0 ? B.parts[prev.part].r : netName[prev.net]} (Backspace)` : 'Back to the previous part or net (Backspace)';
+}
+function goBack() {
+  if (!B) return;
+  let prev;
+  while ((prev = hist.pop()) && selKey(prev) === selKey(sel));
+  if (!prev) { updateBack(); return; }
+  restoring = true;
+  try { if (prev.part >= 0) selectPart(prev.part, true); else selectNet(prev.net, true); }
+  finally { restoring = false; }
+  updateBack();
+}
+
 function clearSel() {
+  pushHistory({ net: 0, part: -1 });
   const had = sel.net || sel.part >= 0;
   sel = { net: 0, part: -1 };
   if (had) showHome();
@@ -804,6 +832,7 @@ function clearSel() {
 }
 
 function selectNet(n, focus, from) {
+  pushHistory({ net: n, part: -1 });
   sel.net = n; sel.part = -1; showNet(n); syncSchem(from !== 'schem');
   if (focus) {
     const L = netPins[n];
@@ -817,6 +846,7 @@ function selectNet(n, focus, from) {
   draw();
 }
 function selectPart(pi, focus, from) {
+  pushHistory({ net: 0, part: pi });
   sel.part = pi; sel.net = 0; showPart(pi); syncSchem(from !== 'schem');
   if (focus) { if (B.parts[pi].s !== side) setSide(B.parts[pi].s); zoomTo(partBox[pi], 5); pulseAt(partBox[pi]); }
   draw();
@@ -972,6 +1002,7 @@ document.addEventListener('keydown', (e) => {
   if (tag === 'TEXTAREA' && e.key === 'Escape') { e.target.blur(); return; }
   if (menuOpen && e.key === 'Escape' && (B || pdfBoard || S.loaded)) { closeMenu(); return; }
   if (e.target === q || tag === 'TEXTAREA' || tag === 'INPUT') return;
+  if (B && ((e.altKey && e.key === 'ArrowLeft') || (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey))) { e.preventDefault(); goBack(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey) { if ((e.ctrlKey || e.metaKey) && (e.key === 'o' || e.key === 'O')) { e.preventDefault(); $('file').click(); } return; }
   if (e.key === 'o' || e.key === 'O') { menuOpen ? closeMenu() : showMenu(); return; }
   if ((e.key === 's' || e.key === 'S') && S.loaded) { setView({ board: 'split', split: 'schem', schem: 'board' }[viewMode]); return; }
@@ -991,6 +1022,10 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '-' || e.key === '_') zoomBy(0.5);
   else if (e.key === 'Escape') { if (measure.on) toggleMeasure(false); clearSel(); }
 });
+
+// The mouse's back button goes back a selection rather than leaving the page.
+document.addEventListener('mouseup', (e) => { if (e.button === 3 && B) { e.preventDefault(); goBack(); } });
+$('backBtn').onclick = goBack;
 
 new ResizeObserver(resize).observe(stage);
 
@@ -1152,6 +1187,7 @@ const S = createSchematic($('schem'), {
     else if (netIdx.has(word)) selectNet(netIdx.get(word), viewMode !== 'schem', 'schem');
   },
   status: (t) => S.setMessage(t),
+  copied: (t) => toast(`Copied ${t.length > 60 ? t.slice(0, 57) + '…' : t}`),
   indexed() {
     updateSchemMatch();
     if (sel.part >= 0) showPart(sel.part); else if (sel.net) showNet(sel.net); else if (pdfSel) showPdfPart(pdfSel); else if (B || pdfBoard) showHome();
@@ -1284,6 +1320,7 @@ const BP = createSchematic(pboardEl, {
   link: (word) => (REFDES.test(word) ? { label: `${word} — click to find it in the schematic` } : null),
   pick: (word) => pickPdfPart(word, 'board'),
   status: (t) => BP.setMessage(t),
+  copied: (t) => toast(`Copied ${t.length > 60 ? t.slice(0, 57) + '…' : t}`),
   indexed() { schemMatch = null; if (pdfSel) showPdfPart(pdfSel); else showHome(); },
 });
 

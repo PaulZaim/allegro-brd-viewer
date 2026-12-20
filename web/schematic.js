@@ -14,6 +14,10 @@
 // hooks: link(word) -> { label } | null   (is this word clickable?)
 //        pick(word)                         (a linked word was clicked)
 //        status(text)                       (load / index progress)
+//        copied(text)                       (text was copied to the clipboard)
+//
+// Copying text: double-click (or long-press) a word, or Shift+drag a box
+// around several; the selection is copied at once and again with Ctrl/Cmd+C.
 
 const PDFJS = new URL('./vendor/pdfjs/', import.meta.url).href;
 let pdfjsLib = null;
@@ -63,6 +67,7 @@ export function createSchematic(root, hooks) {
   let rendered = null;                  // view the canvas currently shows
   let renderTask = null, renderTimer = 0, W = 0, H = 0, DPR = 1, gen = 0;
   let marks = [], hits = [], hitAt = -1, hover = null, pulse = null;
+  let picked = [], band = null;         // words selected for copying, Shift+drag box
   const buf = document.createElement('canvas');
 
   // ------------------------------------------------------------ loading
@@ -110,7 +115,7 @@ export function createSchematic(root, hooks) {
     gen++;   // abandons any open() still loading
     if (renderTask) renderTask.cancel();
     destroyPdf(docTask);
-    doc = null; docTask = null; pages = []; index = new Map(); marks = []; hits = []; hitAt = -1; rendered = null;
+    doc = null; docTask = null; pages = []; index = new Map(); marks = []; hits = []; hitAt = -1; rendered = null; picked = []; band = null;
     root.classList.remove('has-doc');
     findN.textContent = '';
   }
@@ -185,6 +190,7 @@ export function createSchematic(root, hooks) {
     p = Math.max(1, Math.min(doc.numPages, p));
     const changed = p !== cur;
     cur = p; pageSel.value = String(p);
+    if (changed) picked = [];
     if (changed) { const c = cv.getContext('2d'); c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#ffffff'; c.fillRect(0, 0, cv.width, cv.height); cv.style.transform = ''; }
     if (!pages[p].w) { const page = await doc.getPage(p); const vp = page.getViewport({ scale: 1 }); pages[p].w = vp.width; pages[p].h = vp.height; }
     if (fit || changed && !rendered) fitPage();
@@ -249,6 +255,12 @@ export function createSchematic(root, hooks) {
       if (p !== cur || (hits.fromSel && i !== hitAt)) continue;
       box(P.words[k], i === hitAt ? '#ffd34f88' : '#ffd34f44', i === hitAt ? '#c99700' : null, i === hitAt ? 4 : 2);
     }
+    for (const w of picked) box(w, '#3d8bfd55', '#3d8bfd', 2);
+    if (band) {
+      octx.fillStyle = '#3d8bfd22'; octx.strokeStyle = '#3d8bfd'; octx.lineWidth = 1;
+      const x = Math.min(band.x0, band.x1), y = Math.min(band.y0, band.y1), w = Math.abs(band.x1 - band.x0), h = Math.abs(band.y1 - band.y0);
+      octx.fillRect(x, y, w, h); octx.strokeRect(x + 0.5, y + 0.5, w, h);
+    }
     if (hover) box(hover, null, '#14c8e6', 3);
     if (pulse) {
       const t = (performance.now() - pulse.t0) / 700;
@@ -310,12 +322,14 @@ export function createSchematic(root, hooks) {
   function wordAt(sx, sy) {
     const P = pages[cur]; if (!P || !P.words) return null;
     const x = (sx - vs.x) / vs.s, y = (sy - vs.y) / vs.s, tol = 3 / vs.s;
-    let best = null, area = 1e18;
+    // A word under the pointer wins (the smallest, if they overlap); else the
+    // nearest one within a few pixels.
+    let best = null, score = 1e18;
     for (const w of P.words) {
-      if (x >= w.x0 - tol && x <= w.x1 + tol && y >= w.y0 - tol && y <= w.y1 + tol) {
-        const a = (w.x1 - w.x0) * (w.y1 - w.y0);
-        if (a < area) { area = a; best = w; }
-      }
+      if (x < w.x0 - tol || x > w.x1 + tol || y < w.y0 - tol || y > w.y1 + tol) continue;
+      const dx = Math.max(w.x0 - x, 0, x - w.x1), dy = Math.max(w.y0 - y, 0, y - w.y1);
+      const sc = dx || dy ? 1e12 + Math.hypot(dx, dy) : (w.x1 - w.x0) * (w.y1 - w.y0);
+      if (sc < score) { score = sc; best = w; }
     }
     return best;
   }
@@ -365,6 +379,54 @@ export function createSchematic(root, hooks) {
     findN.textContent = hits.length ? `${hitAt >= 0 ? hitAt + 1 : '–'}/${hits.length}` : '0';
     drawOverlay();
   }
+
+  // ------------------------------------------------------------ copying text
+
+  // Selected words as text: reading order, a line per row of text.
+  function pickedText() {
+    if (!picked.length) return '';
+    const ws = picked.slice().sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
+    const lines = [];
+    for (const w of ws) {
+      const cy = (w.y0 + w.y1) / 2, h = w.y1 - w.y0;
+      const line = lines.find((l) => Math.abs(l.cy - cy) < Math.max(h, l.h) * 0.5);
+      if (line) line.w.push(w); else lines.push({ cy, h, w: [w] });
+    }
+    return lines.map((l) => l.w.sort((a, b) => a.x0 - b.x0).map((w) => w.t).join(' ')).join('\n');
+  }
+  async function copyPicked() {
+    const text = pickedText();
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); hooks.copied?.(text); }
+    catch {
+      // No clipboard permission: fall back to a hidden textarea and execCommand.
+      const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(ta); ta.select();
+      try { document.execCommand('copy'); hooks.copied?.(text); } catch { /* nothing more to try */ }
+      ta.remove();
+    }
+  }
+  function pickWords(list) { picked = list; drawOverlay(); copyPicked(); }
+  function wordsInBand(b) {
+    const P = pages[cur]; if (!P || !P.words) return [];
+    const x0 = (Math.min(b.x0, b.x1) - vs.x) / vs.s, x1 = (Math.max(b.x0, b.x1) - vs.x) / vs.s;
+    const y0 = (Math.min(b.y0, b.y1) - vs.y) / vs.s, y1 = (Math.max(b.y0, b.y1) - vs.y) / vs.s;
+    return P.words.filter((w) => w.x1 >= x0 && w.x0 <= x1 && w.y1 >= y0 && w.y0 <= y1);
+  }
+  view.addEventListener('dblclick', (e) => {
+    if (!doc) return;
+    const w = wordAt(e.offsetX, e.offsetY);
+    if (w) { e.preventDefault(); pickWords([w]); }
+  });
+  // Ctrl/Cmd+C copies the selection while the pointer is over the schematic
+  // (or it was just made), unless a text field or page text is selected.
+  document.addEventListener('keydown', (e) => {
+    if (!picked.length || !(e.ctrlKey || e.metaKey) || (e.key !== 'c' && e.key !== 'C')) return;
+    const t = e.target.tagName;
+    if (t === 'INPUT' || t === 'TEXTAREA' || String(window.getSelection?.() || '')) return;
+    if (root.offsetParent === null) return;
+    e.preventDefault(); copyPicked();
+  });
 
   // ------------------------------------------------------------ input
 
@@ -429,16 +491,24 @@ export function createSchematic(root, hooks) {
     }
   }
 
-  const pts = new Map(); let drag = null, moved = false;
+  const pts = new Map(); let drag = null, moved = false, pressTimer = 0, pressed = false;
   view.addEventListener('pointerdown', (e) => {
     if (!doc) return;
     view.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.offsetX, e.offsetY]); moved = false;
+    if (e.shiftKey && e.button === 0 && pts.size === 1) { band = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY }; drag = null; return; }
     drag = { x: e.offsetX, y: e.offsetY, vx: vs.x, vy: vs.y };
+    clearTimeout(pressTimer);
+    if (e.pointerType !== 'mouse' && pts.size === 1) {
+      // Long-press on a touch screen selects (and copies) the word.
+      const x = e.offsetX, y = e.offsetY;
+      pressTimer = setTimeout(() => { if (!moved && pts.size === 1) { const w = wordAt(x, y); if (w) { pickWords([w]); drag = null; pressed = true; } } }, 550);
+    }
     if (pts.size === 2) { const [a, b] = [...pts.values()]; drag.pd = Math.hypot(a[0] - b[0], a[1] - b[1]); drag.ps = vs.s; drag.mx = (a[0] + b[0]) / 2; drag.my = (a[1] + b[1]) / 2; drag.vx = vs.x; drag.vy = vs.y; }
   });
   view.addEventListener('pointermove', (e) => {
     if (!doc) return;
     if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.offsetX, e.offsetY]);
+    if (band && pts.has(e.pointerId)) { band.x1 = e.offsetX; band.y1 = e.offsetY; drawOverlay(); return; }
     if (drag && pts.size === 2 && drag.pd) {
       const [a, b] = [...pts.values()], k = Math.hypot(a[0] - b[0], a[1] - b[1]) / drag.pd;
       const s1 = Math.min(Math.max(drag.ps * k, 0.05), 40), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
@@ -447,7 +517,7 @@ export function createSchematic(root, hooks) {
     }
     if (drag && pts.size === 1) {
       const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (Math.abs(dx) + Math.abs(dy) > 3) { moved = true; clearTimeout(pressTimer); }
       if (moved) { vs.x = drag.vx + dx; vs.y = drag.vy + dy; scheduleRender(); }
       return;
     }
@@ -455,13 +525,25 @@ export function createSchematic(root, hooks) {
     const link = w && hooks.link(w.t);
     const h = link ? w : null;
     if (h !== hover) { hover = h; drawOverlay(); }
-    view.style.cursor = link ? 'pointer' : '';
-    view.title = link ? link.label : '';
+    view.style.cursor = link ? 'pointer' : w ? 'text' : '';
+    view.title = link ? `${link.label} · double-click to copy` : w ? 'Double-click to copy · Shift+drag to copy an area' : '';
   });
   const up = (e) => {
     pts.delete(e.pointerId);
+    clearTimeout(pressTimer);
+    if (band) {
+      const b = band; band = null;
+      if (Math.abs(b.x1 - b.x0) + Math.abs(b.y1 - b.y0) > 4) pickWords(wordsInBand(b));
+      else { const w = wordAt(b.x0, b.y0); pickWords(w ? [w] : []); }
+      drag = null; return;
+    }
     if (pts.size === 0) {
-      if (drag && !moved) { const w = wordAt(e.offsetX, e.offsetY); if (w && hooks.link(w.t)) hooks.pick(w.t); }
+      if (pressed) pressed = false;
+      else if (drag && !moved) {
+        const w = wordAt(e.offsetX, e.offsetY);
+        if (picked.length && !(w && picked.includes(w))) { picked = []; drawOverlay(); }
+        if (w && hooks.link(w.t)) hooks.pick(w.t);
+      }
       drag = null;
     } else if (pts.size === 1) { const [p] = [...pts.values()]; drag = { x: p[0], y: p[1], vx: vs.x, vy: vs.y }; }
   };
@@ -477,6 +559,7 @@ export function createSchematic(root, hooks) {
 
   return {
     open, close, relayout, pagesFor, focus, setMarks, setFind,
+    get selectedText() { return pickedText(); },
     get loaded() { return !!doc; },
     get indexed() { return pages.length > 1 && pages.every((p, i) => i === 0 || p.words); },
     get page() { return cur; },
