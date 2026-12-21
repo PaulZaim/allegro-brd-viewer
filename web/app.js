@@ -552,7 +552,7 @@ function buildSidePaths() {
 }
 
 const staticKey = () => `${theme}|${loadGen}|${side}|${[...show.lay].sort().join(',')}|${+show.pours}${+show.tracks}${+show.vias}${+show.ghost}`;
-const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${W}x${H}@${DPR}|r${view.r}`;
+const sceneKey = () => `${staticKey()}|${sel.net}|${sel.part}|${sel.group || ''}|${W}x${H}@${DPR}|r${view.r}`;
 
 // Static scene in board coordinates. g's transform maps board units to
 // device pixels; px = board units per CSS pixel; viaScale = CSS px per unit.
@@ -698,6 +698,14 @@ function render() {
     ctx.fillStyle = '#14c8e6'; ctx.fill(here); ctx.globalAlpha = 0.6; ctx.fill(there); ctx.globalAlpha = 1;
     ctx.strokeStyle = C.netEdge; ctx.lineWidth = 1.5 * px; ctx.stroke(here);
   }
+  if (sel.group) {
+    ctx.strokeStyle = '#ffb020'; ctx.lineWidth = 2 * px; const m = 4 * px;
+    for (const pi of partValues().groups.get(sel.group) || []) {
+      const b = partBox[pi]; ctx.globalAlpha = B.parts[pi].s === side ? 1 : 0.35;
+      ctx.strokeRect(b[0] - m, b[1] - m, b[2] - b[0] + 2 * m, b[3] - b[1] + 2 * m);
+    }
+    ctx.globalAlpha = 1;
+  }
   if (sel.part >= 0) { const b = partBox[sel.part], m = 8 * px; ctx.strokeStyle = '#ff4f8f'; ctx.lineWidth = 2 * px; ctx.strokeRect(b[0] - m, b[1] - m, b[2] - b[0] + 2 * m, b[3] - b[1] + 2 * m); }
   labels();
   takeSnapshot(key);
@@ -797,7 +805,7 @@ const netOf = (it) => (it.t === 'pin' ? B.parts[it.pi].p[it.qi][1] : it.t === 'v
 
 // Back: the parts and nets selected before this one (newest last).
 let hist = [], restoring = false;
-const selKey = (x) => (x.part >= 0 ? `p${x.part}` : x.net ? `n${x.net}` : '');
+const selKey = (x) => (x.part >= 0 ? `p${x.part}` : x.net ? `n${x.net}` : x.group ? `g${x.group}` : '');
 function pushHistory(next) {
   if (restoring || !selKey(sel) || selKey(sel) === selKey(next)) return;
   if (hist.length && selKey(hist[hist.length - 1]) === selKey(sel)) return;
@@ -809,7 +817,8 @@ function updateBack() {
   const b = $('backBtn'); if (!b) return;
   const prev = hist[hist.length - 1];
   b.disabled = !prev;
-  b.title = prev ? `Back to ${prev.part >= 0 ? B.parts[prev.part].r : netName[prev.net]} (Backspace)` : 'Back to the previous part or net (Backspace)';
+  const what = !prev ? '' : prev.part >= 0 ? B.parts[prev.part].r : prev.net ? netName[prev.net] : `all ${groupLabel(prev.group)}`;
+  b.title = prev ? `Back to ${what} (Backspace)` : 'Back to the previous part or net (Backspace)';
 }
 function goBack() {
   if (!B) return;
@@ -817,14 +826,14 @@ function goBack() {
   while ((prev = hist.pop()) && selKey(prev) === selKey(sel));
   if (!prev) { updateBack(); return; }
   restoring = true;
-  try { if (prev.part >= 0) selectPart(prev.part, true); else selectNet(prev.net, true); }
+  try { if (prev.part >= 0) selectPart(prev.part, true); else if (prev.net) selectNet(prev.net, true); else if (prev.group) selectGroup(prev.group); }
   finally { restoring = false; }
   updateBack();
 }
 
 function clearSel() {
   pushHistory({ net: 0, part: -1 });
-  const had = sel.net || sel.part >= 0;
+  const had = sel.net || sel.part >= 0 || sel.group;
   sel = { net: 0, part: -1 };
   if (had) showHome();
   syncSchem(false);
@@ -833,7 +842,7 @@ function clearSel() {
 
 function selectNet(n, focus, from) {
   pushHistory({ net: n, part: -1 });
-  sel.net = n; sel.part = -1; showNet(n); syncSchem(from !== 'schem');
+  sel.net = n; sel.part = -1; sel.group = ''; showNet(n); syncSchem(from !== 'schem');
   if (focus) {
     const L = netPins[n];
     if (L.length) {
@@ -847,9 +856,62 @@ function selectNet(n, focus, from) {
 }
 function selectPart(pi, focus, from) {
   pushHistory({ net: 0, part: pi });
-  sel.part = pi; sel.net = 0; showPart(pi); syncSchem(from !== 'schem');
+  sel.part = pi; sel.net = 0; sel.group = ''; showPart(pi); syncSchem(from !== 'schem');
   if (focus) { if (B.parts[pi].s !== side) setSide(B.parts[pi].s); zoomTo(partBox[pi], 5); pulseAt(partBox[pi]); }
   draw();
+}
+
+// ------------------------------------------------------------ same-value parts
+// A part's value: from the board file when it carries one (Dell/Compal
+// GenCAD and Allegro files hold e.g. "0_0402_5%" or "0.22U_0201_6.3V6M"),
+// else read off the schematic next to the part's name. Parts with no value
+// anywhere are grouped by footprint instead.
+const VALUE_LIKE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[A-Za-z]*_\d{4}_|[kKmMR]?(?:ohms?|Ω)|[kKmMR](?:$|[_ /])|[pnuµμ][fFhH]?(?:$|[_ /])|[fF](?:$|[_ /]))/i;
+let valCache = null;
+function partValues() {
+  const key = `${S.gen}|${S.indexed}`;
+  if (valCache && valCache.B === B && valCache.key === key) return valCache;
+  // Only two-pin parts (resistors, capacitors, inductors…) take a value from
+  // the schematic; next to a transistor or IC the nearest "value" is too
+  // often a neighbour's.
+  const fromSchem = S.indexed ? S.valuesFor(new Set(B.parts.filter((p) => p.p.length === 2).map((p) => p.r))) : new Map();
+  const val = B.parts.map((p) => (p.d && VALUE_LIKE.test(p.d) ? { v: p.d, src: 'board' } : fromSchem.has(p.r) ? { v: fromSchem.get(p.r), src: 'schem' } : null));
+  const keyOf = (pi) => { const x = val[pi]; return x ? 'v:' + normValue(x.v) : 'f:' + (B.parts[pi].f || B.parts[pi].d || '?').replace(/_B$/, ''); };
+  const groups = new Map();
+  B.parts.forEach((p, pi) => { if (!p.p.length) return; const k = keyOf(pi); let g = groups.get(k); if (!g) groups.set(k, (g = [])); g.push(pi); });
+  valCache = { B, key, val, keyOf, groups };
+  return valCache;
+}
+// "0ohm", "0 Ohm", "0Ω" and "0R" are the same value; so are "0.1UF" and "0.1uF".
+const normValue = (v) => v.trim().toLowerCase().replace(/\s+/g, '').replace(/(ohms?|ω)(?=$|[_/])/, '').replace(/^(\d+(?:\.\d+)?)r(?=$|[_/])/, '$1').replace(/^(\.\d)/, '0$1');
+function groupLabel(k) {
+  if (!k) return '';
+  if (k.startsWith('f:')) return `${k.slice(2)} parts`;
+  const pv = partValues(); const pi = (pv.groups.get(k) || [])[0];
+  return pi >= 0 && pv.val[pi] ? pv.val[pi].v : k.slice(2);
+}
+function groupRow(pi) {
+  if (!B.parts[pi].p.length) return '';
+  const pv = partValues(), x = pv.val[pi], k = pv.keyOf(pi), n = (pv.groups.get(k) || []).length;
+  const link = `<a data-group="${esc(k)}" title="Highlight them all on the board">${n} on this board</a>`;
+  if (x) return `<b>Value</b><span class="mono">${esc(x.v)}${x.src === 'schem' ? ' <span class="gnd" title="Read next to the part on the schematic: right for about 98% of parts, so check it there before relying on it">(from schematic)</span>' : ''}</span><b>Same value</b><span>${link}</span>`;
+  return `<b>Same footprint</b><span>${link}${S.loaded && !S.indexed ? ' <span class="gnd">(value: schematic still indexing)</span>' : ''}</span>`;
+}
+function selectGroup(k) {
+  const L = partValues().groups.get(k);
+  if (!L) return;
+  pushHistory({ net: 0, part: -1, group: k });
+  sel = { net: 0, part: -1, group: k };
+  showGroup(k); syncSchem(false);
+  if (!L.some((pi) => B.parts[pi].s === side)) setSide(B.parts[L[0]].s);
+  draw();
+}
+function showGroup(k) {
+  const L = partValues().groups.get(k).slice().sort((a, b) => B.parts[a].r.localeCompare(B.parts[b].r, undefined, { numeric: true }));
+  const top = L.filter((pi) => !B.parts[pi].s).length;
+  const what = k.startsWith('f:') ? 'with this footprint' : 'with this value';
+  $('info').innerHTML = `<h2>${esc(groupLabel(k))}</h2><div class="sub">${L.length} parts ${what} · ${top} top · ${L.length - top} bottom. Outlined in amber on the board; dimmer ones are on the other side.</div>
+  <table>${L.map((pi) => { const p = B.parts[pi]; return `<tr><td>${p.s ? 'Bot' : 'Top'}</td><td><a data-part="${pi}">${esc(p.r)}</a> <span class="gnd">${esc(p.f || p.d)}</span></td></tr>`; }).join('')}</table>`;
 }
 
 // Brief ring that closes in on a part after jumping to it.
@@ -872,7 +934,7 @@ const nl = (n) => (n ? `<a data-net="${n}" class="${netName[n] === 'GND' ? 'gnd'
 function showPart(pi) {
   const p = B.parts[pi];
   const sorted = p.p.map((q, i) => i).sort((a, b) => String(p.p[a][0]).localeCompare(String(p.p[b][0]), undefined, { numeric: true }));
-  $('info').innerHTML = `<h2><a class="locate" data-part="${pi}" title="Show ${esc(p.r)} on the board">${esc(p.r)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span>${schemRow(p.r)}</div>
+  $('info').innerHTML = `<h2><a class="locate" data-part="${pi}" title="Show ${esc(p.r)} on the board">${esc(p.r)}<span aria-hidden="true"> ⌖</span></a></h2><div class="sub">${esc(p.d)}</div><div class="kv"><b>Footprint</b><span class="mono">${esc(p.f)}</span><b>Side</b><span>${p.s ? 'Bottom' : 'Top'}</span><b>Rotation</b><span>${p.a}°</span><b>Pins</b><span>${p.p.length}</span>${groupRow(pi)}${schemRow(p.r)}</div>
   <table>${sorted.map((i) => { const q = p.p[i]; return `<tr><td>${esc(q[0] || '·')}</td><td>${nl(q[1])}</td></tr>`; }).join('')}</table>`;
 }
 function showNet(n) {
@@ -892,7 +954,7 @@ function showNet(n) {
 $('info').addEventListener('click', (e) => {
   const a = e.target.closest('a');
   if (a && a.dataset.sw) { showInSchem(a.dataset.sw, +a.dataset.sp); return; }
-  if (a) { if (a.dataset.net) selectNet(+a.dataset.net, true); else if (a.dataset.part) selectPart(+a.dataset.part, true); return; }
+  if (a) { if (a.dataset.net) selectNet(+a.dataset.net, true); else if (a.dataset.part) selectPart(+a.dataset.part, true); else if (a.dataset.group) selectGroup(a.dataset.group); return; }
   const btn = e.target.closest('button[data-act]');
   if (btn && btn.dataset.act === 'xzzkey') { reopenWithXzzKey(); return; }
   if (btn) noteAction(btn.dataset.act);
@@ -1190,7 +1252,7 @@ const S = createSchematic($('schem'), {
   copied: (t) => toast(`Copied ${t.length > 60 ? t.slice(0, 57) + '…' : t}`),
   indexed() {
     updateSchemMatch();
-    if (sel.part >= 0) showPart(sel.part); else if (sel.net) showNet(sel.net); else if (pdfSel) showPdfPart(pdfSel); else if (B || pdfBoard) showHome();
+    if (sel.part >= 0) showPart(sel.part); else if (sel.net) showNet(sel.net); else if (sel.group && partValues().groups.has(sel.group)) showGroup(sel.group); else if (pdfSel) showPdfPart(pdfSel); else if (B || pdfBoard) showHome();
     syncSchem(true);
   },
 });

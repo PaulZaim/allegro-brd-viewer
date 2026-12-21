@@ -557,8 +557,41 @@ export function createSchematic(root, hooks) {
   $('.szout').onclick = () => zoomAt(0.5, W / 2, H / 2);
   $('.sfit').onclick = () => { fitPage(); scheduleRender(0); };
 
+  // ------------------------------------------------------------ part values
+  // Values printed next to part names (0ohm, 100Kohm, 0.1UF/6.3V, 10pF/50V,
+  // 0_0402_5%…). A value is given to a part only when each is the other's
+  // nearest within a few text heights, so a value between two parts is left
+  // unassigned rather than guessed. Bare numbers are skipped: they can't be
+  // told from pin numbers.
+  const VALUE_RE = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[kKmMR]?(?:ohms?|OHMS?|Ohms?|Ω)|[kKmMR](?:\/\S+)?|[pnuPNUµμ][fFhH]?(?:\/\d+(?:\.\d+)?[vV]\S*)?|[fF](?:\/\d+(?:\.\d+)?[vV]\S*)?)$|^(?:\d+(?:\.\d+)?|\.\d+)[A-Za-z]*_\d{4}_\S+$/;
+  function valuesFor(refs) {
+    const found = new Map();
+        for (let p = 1; p < pages.length; p++) {
+      const W = pages[p].words || [];
+      const R = [], V = [];
+      for (const w of W) { if (refs.has(w.t)) R.push(w); else if (VALUE_RE.test(w.t)) V.push(w); }
+      if (!R.length || !V.length) continue;
+      // Distance favours the same line of text: across the text's direction
+      // counts three times as much as along it (schematics stack parts in
+      // tight columns, with each value on its part's line or just below).
+      const cost = (r, v) => {
+        const gx = Math.max(r.x0 - v.x1, 0, v.x0 - r.x1), gy = Math.max(r.y0 - v.y1, 0, v.y0 - r.y1);
+        const along = r.x1 - r.x0 >= r.y1 - r.y0;
+        const off = along ? Math.abs((r.y0 + r.y1) - (v.y0 + v.y1)) / 2 : Math.abs((r.x0 + r.x1) - (v.x0 + v.x1)) / 2;
+        return along ? gx + 3 * gy + 0.5 * off : gy + 3 * gx + 0.5 * off;
+      };
+      const lim = (w) => 8 * Math.max(1, Math.min(w.x1 - w.x0, w.y1 - w.y0));
+      const nearR = new Map(), nearV = new Map();
+      for (const v of V) { let best = null, bd = Infinity; for (const r of R) { const d = cost(r, v); if (d < bd) { bd = d; best = r; } } if (best && bd <= lim(best)) nearV.set(v, best); }
+      for (const r of R) { let best = null, bd = Infinity; for (const v of V) { const d = cost(r, v); if (d < bd) { bd = d; best = v; } } if (best && bd <= lim(r)) nearR.set(r, best); }
+      for (const [r, v] of nearR) if (nearV.get(v) === r && !found.has(r.t)) found.set(r.t, v.t);
+    }
+    return found;
+  }
+
   return {
-    open, close, relayout, pagesFor, focus, setMarks, setFind,
+    open, close, relayout, pagesFor, focus, setMarks, setFind, valuesFor,
+    get gen() { return gen; },
     get selectedText() { return pickedText(); },
     get loaded() { return !!doc; },
     get indexed() { return pages.length > 1 && pages.every((p, i) => i === 0 || p.words); },
